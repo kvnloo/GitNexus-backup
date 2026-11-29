@@ -341,8 +341,8 @@ function cargoNamedTarget(
                 { parsedFiles: context.parsedFiles, parsedImport: glob },
                 visited,
               );
-              return (target === null ? [] : typeof target === 'string' ? [target] : target).some(
-                (file) => workspace.definitionsByFile.get(file)?.has(imported.importedName),
+              return targetFiles(target).some((file) =>
+                workspace.definitionsByFile.get(file)?.has(imported.importedName),
               );
             })
           )
@@ -414,6 +414,12 @@ function cargoNamedTarget(
   }
   const files = [...candidates];
   return { target: files.length === 0 ? null : files.length === 1 ? files[0] : files };
+}
+
+/** The files an import target names. */
+function targetFiles(target: string | readonly string[] | null): readonly string[] {
+  if (target === null) return [];
+  return typeof target === 'string' ? [target] : target;
 }
 
 /**
