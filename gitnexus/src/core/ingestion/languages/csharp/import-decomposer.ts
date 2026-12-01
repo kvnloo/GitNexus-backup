@@ -29,6 +29,8 @@ interface ImportSpec {
   readonly name: string;
   /** Present iff `kind === 'alias'`. */
   readonly alias?: string;
+  /** `global using`: the directive applies to every file of the compilation unit. */
+  readonly global?: boolean;
   /** Node to anchor the synthesized captures (range-wise). */
   readonly atNode: SyntaxNode;
 }
@@ -47,6 +49,7 @@ function parseUsingDirective(node: SyntaxNode): ImportSpec | null {
   // the raw source text to detect the flavor — the grammar doesn't give
   // us a cleaner signal.
   const raw = node.text;
+  const global = /^\s*global\s+using\b/.test(raw);
 
   // Named child layout:
   //   namespace form:  [pathNode]
@@ -69,6 +72,7 @@ function parseUsingDirective(node: SyntaxNode): ImportSpec | null {
       source: stripGenericArgs(unwrapGlobalAlias(pathNode.text)),
       name: aliasField.text,
       alias: aliasField.text,
+      ...(global ? { global: true } : {}),
       atNode: node,
     };
   }
@@ -80,13 +84,18 @@ function parseUsingDirective(node: SyntaxNode): ImportSpec | null {
   const lastSegment = source.split('.').pop() ?? source;
 
   // `using static X.Y;` — detect by scanning the raw text before the path.
-  // `global using` behaves semantically as a file-scoped using for our
-  // purposes, so it isn't a separate kind here.
+  // `global using static` is the same import with compilation-unit scope.
   if (/^\s*(?:global\s+)?using\s+static\s/.test(raw)) {
-    return { kind: 'static', source, name: '*', atNode: node };
+    return { kind: 'static', source, name: '*', ...(global ? { global: true } : {}), atNode: node };
   }
 
-  return { kind: 'namespace', source, name: lastSegment, atNode: node };
+  return {
+    kind: 'namespace',
+    source,
+    name: lastSegment,
+    ...(global ? { global: true } : {}),
+    atNode: node,
+  };
 }
 
 /** Strip `global::` prefix — `global::System.IO` → `System.IO`. */
@@ -110,6 +119,9 @@ function buildImportMatch(stmtNode: SyntaxNode, spec: ImportSpec): CaptureMatch 
   };
   if (spec.alias !== undefined) {
     m['@import.alias'] = syntheticCapture('@import.alias', spec.atNode, spec.alias);
+  }
+  if (spec.global === true) {
+    m['@import.global'] = syntheticCapture('@import.global', spec.atNode, 'true');
   }
   return m;
 }
