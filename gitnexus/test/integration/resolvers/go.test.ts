@@ -2769,7 +2769,7 @@ describe('Go promoted field shadowed by package-level declaration', () => {
       const whoCalls = getRelationships(result, 'CALLS').filter(
         (e) => e.source === caller && e.target === 'Who',
       );
-      expect(whoCalls.length).toBe(1);
+      expect(whoCalls).toHaveLength(1);
       expect(owningTypeName(result, whoCalls[0].rel.targetId)).toBe('A');
     },
   );
