@@ -18,7 +18,9 @@ const selected = process.argv.includes('--platform')
   : globSync('product/*.{mjs,ts}', { cwd: directory });
 if (selected.length === 0) throw new Error('No Go product checks found');
 function runProducts(names, env) {
-  const files = names.sort(compareCodeUnits).map((file) => path.join(directory, file));
+  const orderedNames = [...names];
+  orderedNames.sort(compareCodeUnits);
+  const files = orderedNames.map((file) => path.join(directory, file));
   execFileSync(
     process.execPath,
     [

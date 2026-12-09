@@ -176,6 +176,15 @@ function generateGoFixture(
   return { dir, structCount, packageCount: createdPackages.size };
 }
 
+function startHeapSampler() {
+  let peakMB = 0;
+  const timer = setInterval(() => {
+    const heap = process.memoryUsage().heapUsed / 1024 / 1024;
+    if (heap > peakMB) peakMB = heap;
+  }, 50);
+  return { timer, peakMB: () => Math.round(peakMB) };
+}
+
 async function runBenchmark(
   fileCount: number,
   packageCount: number,
@@ -187,11 +196,7 @@ async function runBenchmark(
     packageCount: actualPackages,
   } = generateGoFixture(fileCount, packageCount);
 
-  let peakHeapMB = 0;
-  const heapSampler = setInterval(() => {
-    const heap = process.memoryUsage().heapUsed / 1024 / 1024;
-    if (heap > peakHeapMB) peakHeapMB = heap;
-  }, 50);
+  const heapSampler = startHeapSampler();
 
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -215,13 +220,13 @@ async function runBenchmark(
       structCount,
       packageCount: actualPackages,
       elapsedMs,
-      peakHeapMB: Math.round(peakHeapMB),
+      peakHeapMB: heapSampler.peakMB(),
       nodeCount: result.graph.nodeCount,
       edgeCount: result.graph.relationshipCount,
     };
   } finally {
     if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
-    clearInterval(heapSampler);
+    clearInterval(heapSampler.timer);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -367,11 +372,7 @@ if (BENCH_ENABLED)
         const prevMaxBytes = process.env.GITNEXUS_WORKER_SUB_BATCH_MAX_BYTES;
         const prevTimeout = process.env.GITNEXUS_WORKER_SUB_BATCH_TIMEOUT_MS;
 
-        let peakHeapMB = 0;
-        const heapSampler = setInterval(() => {
-          const heap = process.memoryUsage().heapUsed / 1024 / 1024;
-          if (heap > peakHeapMB) peakHeapMB = heap;
-        }, 50);
+        const heapSampler = startHeapSampler();
 
         try {
           process.env.GITNEXUS_WORKER_SUB_BATCH_MAX_BYTES = '262144';
@@ -398,7 +399,7 @@ if (BENCH_ENABLED)
             `\nGo Pipeline — Worker Pool (issue #1848)` +
               `\n  files: ${fileCount} (1 big @ ${Math.round(bigFileBytes / 1024)} KiB + 14 pad)` +
               `\n  entities: ${entityCount}, sub-batch idle timeout: ${subBatchTimeoutMs}ms` +
-              `\n  elapsed: ${elapsedMs}ms, peak heap: ${Math.round(peakHeapMB)}MB` +
+              `\n  elapsed: ${elapsedMs}ms, peak heap: ${heapSampler.peakMB()}MB` +
               `\n  usedWorkerPool: ${result.usedWorkerPool}` +
               `\n  nodes: ${result.graph.nodeCount} (survival floor ${survivalFloor}) → ${survived ? 'SURVIVED' : 'QUARANTINED (bug reproduced)'}`,
           );
@@ -409,7 +410,7 @@ if (BENCH_ENABLED)
           // The fix: the generated file is fully parsed despite the idle timeout.
           assert.ok(result.graph.nodeCount >= survivalFloor);
         } finally {
-          clearInterval(heapSampler);
+          clearInterval(heapSampler.timer);
           if (prevMaxBytes === undefined) delete process.env.GITNEXUS_WORKER_SUB_BATCH_MAX_BYTES;
           else process.env.GITNEXUS_WORKER_SUB_BATCH_MAX_BYTES = prevMaxBytes;
           if (prevTimeout === undefined) delete process.env.GITNEXUS_WORKER_SUB_BATCH_TIMEOUT_MS;
@@ -419,6 +420,26 @@ if (BENCH_ENABLED)
       },
     );
   });
+
+function generateGoStructSource(structCount: number): string {
+  const lines = ['package generated', ''];
+  for (let i = 0; i < structCount; i++) {
+    const n = String(i).padStart(4, '0');
+    lines.push(
+      `type Item${n} struct {`,
+      '\tid int64',
+      '\tname string',
+      '}',
+      '',
+      `func (d *Item${n}) GetID() int64 { return d.id }`,
+      `func (d *Item${n}) SetID(id int64) { d.id = id }`,
+      `func (d *Item${n}) GetName() string { return d.name }`,
+      `func (d *Item${n}) Validate() error { return nil }`,
+      '',
+    );
+  }
+  return lines.join('\n');
+}
 
 /**
  * Unlike the two suites above, this one is NOT gated behind GITNEXUS_BENCH and
@@ -431,26 +452,6 @@ if (BENCH_ENABLED)
  * generous so it never flakes on a loaded CI runner.
  */
 describe('Go scope-capture O(n^2) regression tripwire', () => {
-  function generateGoStructSource(structCount: number): string {
-    const lines = ['package generated', ''];
-    for (let i = 0; i < structCount; i++) {
-      const n = String(i).padStart(4, '0');
-      lines.push(
-        `type Item${n} struct {`,
-        '\tid int64',
-        '\tname string',
-        '}',
-        '',
-        `func (d *Item${n}) GetID() int64 { return d.id }`,
-        `func (d *Item${n}) SetID(id int64) { d.id = id }`,
-        `func (d *Item${n}) GetName() string { return d.name }`,
-        `func (d *Item${n}) Validate() error { return nil }`,
-        '',
-      );
-    }
-    return lines.join('\n');
-  }
-
   it(
     'parses a 400-struct file in well under the O(n^2) tripwire budget',
     { timeout: 30_000 },
@@ -507,6 +508,42 @@ function syntheticValueImplementorCount(structCount: number): number {
   return Math.ceil(structCount / 4);
 }
 
+function appendSyntheticMethodSet(
+  defs: SyntheticGoMethod[],
+  kind: 'Interface' | 'Struct',
+  name: string,
+  receivers?: readonly [GoReceiverKind, GoReceiverKind],
+  saveParameter = 'User',
+): void {
+  const ownerId = `${kind === 'Interface' ? 'iface' : 'struct'}:${name}`;
+  const filePath = 'repo.go';
+  const method = (
+    member: string,
+    parameterType: string,
+    returnType: string,
+    receiver?: GoReceiverKind,
+  ): SyntheticGoMethod => {
+    const def: SyntheticGoMethod = {
+      nodeId: `${ownerId}.${member}`,
+      filePath,
+      type: 'Method',
+      qualifiedName: `${name}.${member}`,
+      ownerId,
+      parameterCount: 1,
+      requiredParameterCount: 1,
+      parameterTypes: [parameterType],
+      returnType,
+    };
+    if (receiver) def.goReceiverKind = receiver;
+    return def;
+  };
+  defs.push(
+    { nodeId: ownerId, filePath, type: kind, qualifiedName: name },
+    method('Find', 'string', 'User', receivers?.[0]),
+    method('Save', saveParameter, 'error', receivers?.[1]),
+  );
+}
+
 /**
  * Build synthetic ParsedFile data for detectGoInterfaceImplementations.
  *
@@ -519,111 +556,15 @@ function syntheticValueImplementorCount(structCount: number): number {
 function generateSyntheticInterfaceData(interfaceCount: number, structCount: number): ParsedFile[] {
   const defs: SyntheticGoMethod[] = [];
 
-  // Interfaces
   for (let i = 0; i < interfaceCount; i++) {
-    const ifaceId = `iface:Repo${i}`;
-    defs.push({
-      nodeId: ifaceId,
-      filePath: 'repo.go',
-      type: 'Interface',
-      qualifiedName: `Repo${i}`,
-    });
-    // Find(id string) User
-    defs.push({
-      nodeId: `iface:Repo${i}.Find`,
-      filePath: 'repo.go',
-      type: 'Method',
-      qualifiedName: `Repo${i}.Find`,
-      ownerId: ifaceId,
-      parameterCount: 1,
-      requiredParameterCount: 1,
-      parameterTypes: ['string'],
-      returnType: 'User',
-    });
-    // Save(user User) error
-    defs.push({
-      nodeId: `iface:Repo${i}.Save`,
-      filePath: 'repo.go',
-      type: 'Method',
-      qualifiedName: `Repo${i}.Save`,
-      ownerId: ifaceId,
-      parameterCount: 1,
-      requiredParameterCount: 1,
-      parameterTypes: ['User'],
-      returnType: 'error',
-    });
+    appendSyntheticMethodSet(defs, 'Interface', `Repo${i}`);
   }
-
-  // Structs — each implements all interfaces
   for (let s = 0; s < structCount; s++) {
-    const structId = `struct:Impl${s}`;
-    const [findReceiver, saveReceiver] = syntheticReceiverKinds(s);
-    defs.push({
-      nodeId: structId,
-      filePath: 'repo.go',
-      type: 'Struct',
-      qualifiedName: `Impl${s}`,
-    });
-    defs.push({
-      nodeId: `struct:Impl${s}.Find`,
-      filePath: 'repo.go',
-      type: 'Method',
-      qualifiedName: `Impl${s}.Find`,
-      ownerId: structId,
-      parameterCount: 1,
-      requiredParameterCount: 1,
-      parameterTypes: ['string'],
-      returnType: 'User',
-      goReceiverKind: findReceiver,
-    });
-    defs.push({
-      nodeId: `struct:Impl${s}.Save`,
-      filePath: 'repo.go',
-      type: 'Method',
-      qualifiedName: `Impl${s}.Save`,
-      ownerId: structId,
-      parameterCount: 1,
-      requiredParameterCount: 1,
-      parameterTypes: ['User'],
-      returnType: 'error',
-      goReceiverKind: saveReceiver,
-    });
+    appendSyntheticMethodSet(defs, 'Struct', `Impl${s}`, syntheticReceiverKinds(s));
   }
-
-  // BadStructs — wrong Save signature (string instead of User), should NOT match
+  // These structs have a valid Find but Save takes string instead of User.
   for (let b = 0; b < Math.min(5, structCount); b++) {
-    const badId = `struct:Bad${b}`;
-    defs.push({
-      nodeId: badId,
-      filePath: 'repo.go',
-      type: 'Struct',
-      qualifiedName: `Bad${b}`,
-    });
-    defs.push({
-      nodeId: `struct:Bad${b}.Find`,
-      filePath: 'repo.go',
-      type: 'Method',
-      qualifiedName: `Bad${b}.Find`,
-      ownerId: badId,
-      parameterCount: 1,
-      requiredParameterCount: 1,
-      parameterTypes: ['string'],
-      returnType: 'User',
-      goReceiverKind: 'pointer',
-    });
-    // Mismatched Save: string param instead of User
-    defs.push({
-      nodeId: `struct:Bad${b}.Save`,
-      filePath: 'repo.go',
-      type: 'Method',
-      qualifiedName: `Bad${b}.Save`,
-      ownerId: badId,
-      parameterCount: 1,
-      requiredParameterCount: 1,
-      parameterTypes: ['string'],
-      returnType: 'error',
-      goReceiverKind: 'pointer',
-    });
+    appendSyntheticMethodSet(defs, 'Struct', `Bad${b}`, ['pointer', 'pointer'], 'string');
   }
 
   return [
@@ -812,8 +753,9 @@ if (BENCH_ENABLED)
       console.log('│ Iface×St │ Pairs    │ Time (ms) │ IMPL edges│');
       console.log('├──────────┼──────────┼───────────┼───────────┤');
       for (const r of results) {
+        const dimensions = `${r.ifaceCount}×${r.structCount}`.padStart(8);
         console.log(
-          `│ ${String(`${r.ifaceCount}×${r.structCount}`).padStart(8)} │ ${String(r.totalPairs).padStart(8)} │ ${r.elapsedMs.toFixed(1).padStart(9)} │ ${String(r.implEdges).padStart(9)} │`,
+          `│ ${dimensions} │ ${String(r.totalPairs).padStart(8)} │ ${r.elapsedMs.toFixed(1).padStart(9)} │ ${String(r.implEdges).padStart(9)} │`,
         );
       }
       console.log('└──────────┴──────────┴───────────┴───────────┘');
@@ -879,8 +821,9 @@ if (BENCH_ENABLED)
           }
         }
 
+        const dimensions = `${n}×${n}`.padStart(8);
         console.log(
-          `│ ${String(`${n}×${n}`).padStart(8)} │ ${String(n * n).padStart(8)} │ ${String(bestTotal).padStart(8)} │ ${String('—').padStart(8)} │ ${String(totalDefs).padStart(8)} │ ${String(bestImplEdges).padStart(8)} │`,
+          `│ ${dimensions} │ ${String(n * n).padStart(8)} │ ${String(bestTotal).padStart(8)} │ ${String('—').padStart(8)} │ ${String(totalDefs).padStart(8)} │ ${String(bestImplEdges).padStart(8)} │`,
         );
       }
       console.log('└──────────┴──────────┴──────────┴──────────┴──────────┴──────────┘');

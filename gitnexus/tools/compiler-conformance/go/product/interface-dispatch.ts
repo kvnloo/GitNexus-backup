@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { compareCodeUnits } from '../../compare.mjs';
 import { posix } from 'node:path';
 import { before, describe, it } from 'node:test';
+import { EdgeConfidence } from '../../../../dist/_shared/index.js';
 import { analyzeFixture, edgeSet, type PipelineResult } from '../fixture.js';
 import { getRelationships } from '../../../../test/helpers/resolution-graph.js';
 
@@ -17,6 +18,14 @@ function owningTypeName(result: PipelineResult, methodId: string): string {
     return (owner?.properties.name ?? rel.sourceId) as string;
   }
   return '';
+}
+
+function callsFromFileToFile(result: PipelineResult): string[] {
+  return getRelationships(result, 'CALLS').map(
+    (e) =>
+      `${e.sourceFilePath.split('/').at(-1)}:${e.source} → ` +
+      `${e.target}@${posix.basename(e.targetFilePath)}`,
+  );
 }
 
 function dispatchOwners(result: PipelineResult, caller: string, method = 'Save'): string[] {
@@ -53,10 +62,9 @@ describe('Go structural interface dispatch', () => {
       'PointerOnlyThing → PointerOnly',
       'SqlRepository → Repository',
     ]);
-    assert.equal(
-      implementsEdges.every((edge) => edge.rel.confidence === 0.85),
-      true,
-    );
+    for (const { rel } of implementsEdges) {
+      assert.equal(rel.confidence, EdgeConfidence.interfaceImplementation);
+    }
   });
 
   for (const caller of ['precise', 'fallback']) {
@@ -99,55 +107,55 @@ describe('Go cross-package structural interface dispatch', () => {
 });
 
 describe('Go interface-typed struct field dispatch (#2813)', () => {
-  const callsWithReason = (): string[] =>
-    getRelationships(result, 'CALLS').map((e) => `${e.source} → ${e.target}:${e.rel.reason}`);
-  const callsToFile = (): string[] =>
-    getRelationships(result, 'CALLS').map(
-      (e) => `${e.source} → ${e.target}@${posix.basename(e.targetFilePath)}`,
-    );
-  const callsFromFileToFile = (): string[] =>
-    getRelationships(result, 'CALLS').map(
-      (e) =>
-        `${e.sourceFilePath.split('/').at(-1)}:${e.source} → ` +
-        `${e.target}@${posix.basename(e.targetFilePath)}`,
-    );
-  const callsWithConfidence = (): string[] =>
-    getRelationships(result, 'CALLS').map(
-      (e) => `${e.source} → ${e.target}@${posix.basename(e.targetFilePath)}=${e.rel.confidence}`,
-    );
   let result: PipelineResult;
+  let callsWithReason: Set<string>;
+  let callsToFile: Set<string>;
   before(async () => {
     result = await analyzeFixture('lang-resolution/go-interface-field-dispatch');
+    const calls = getRelationships(result, 'CALLS');
+    callsWithReason = new Set(calls.map((e) => `${e.source} → ${e.target}:${e.rel.reason}`));
+    callsToFile = new Set(
+      calls.map((e) => `${e.source} → ${e.target}@${posix.basename(e.targetFilePath)}`),
+    );
   });
   it('resolves an interface-typed field call to the implementation', () => {
-    assert.ok(callsToFile().includes('StartSession → DeleteItem@order_repo.go'));
+    assert.ok(callsToFile.has('StartSession → DeleteItem@order_repo.go'));
   });
 
   it('resolves an interface-typed field call from a handler to the implementation', () => {
-    assert.ok(callsToFile().includes('Delete → DeleteItem@order_repo.go'));
+    assert.ok(callsToFile.has('Delete → DeleteItem@order_repo.go'));
   });
 
   it('fans out to every implementor, not only the first', () => {
-    assert.ok(callsToFile().includes('StartSession → DeleteItem@mock_repo.go'));
+    assert.ok(callsToFile.has('StartSession → DeleteItem@mock_repo.go'));
   });
 
   it('emits the implementation edge with reason interface-dispatch', () => {
-    assert.ok(callsWithReason().includes('StartSession → DeleteItem:interface-dispatch'));
+    assert.ok(callsWithReason.has('StartSession → DeleteItem:interface-dispatch'));
   });
 
   it('does not fan out a concrete-typed field receiver that implements nothing', () => {
-    assert.ok(!callsWithReason().includes('GetPickQueue → LogAuditEventAsync:interface-dispatch'));
+    assert.ok(!callsWithReason.has('GetPickQueue → LogAuditEventAsync:interface-dispatch'));
   });
 
   it('does not fan out a concrete field whose own type is an implementor', () => {
-    assert.ok(callsToFile().includes('Recount → UnsplitOrder@order_repo.go'));
-    assert.ok(!callsWithReason().includes('Recount → UnsplitOrder:interface-dispatch'));
-    assert.ok(!callsToFile().includes('Recount → UnsplitOrder@mock_repo.go'));
+    assert.ok(callsToFile.has('Recount → UnsplitOrder@order_repo.go'));
+    assert.ok(!callsWithReason.has('Recount → UnsplitOrder:interface-dispatch'));
+    assert.ok(!callsToFile.has('Recount → UnsplitOrder@mock_repo.go'));
   });
 
   it('emits dispatch edges at the same confidence as the primary edge', () => {
-    assert.ok(callsWithConfidence().includes('StartSession → DeleteItem@order_repo.go=0.85'));
-    assert.ok(callsWithConfidence().includes('StartSession → DeleteItem@interfaces.go=0.85'));
+    const deleteCalls = getRelationships(result, 'CALLS').filter(
+      (e) => e.source === 'StartSession' && e.target === 'DeleteItem',
+    );
+    for (const file of ['order_repo.go', 'interfaces.go']) {
+      const confidences = new Set(
+        deleteCalls
+          .filter((e) => posix.basename(e.targetFilePath) === file)
+          .map((e) => e.rel.confidence),
+      );
+      assert.ok(confidences.has(EdgeConfidence.resolvedReference), file);
+    }
   });
 
   it('emits exactly one dispatch edge per implementor per call site', () => {
@@ -158,44 +166,38 @@ describe('Go interface-typed struct field dispatch (#2813)', () => {
     // Release, handlers Delete) x 2 implementors (OrderRepo, MockOrderRepo).
     assert.equal(deleteItemDispatch.length, 6);
     const targets = [...new Set(deleteItemDispatch.map((e) => posix.basename(e.targetFilePath)))];
-    assert.deepEqual(targets.sort(compareCodeUnits), ['mock_repo.go', 'order_repo.go']);
+    targets.sort(compareCodeUnits);
+    assert.deepEqual(targets, ['mock_repo.go', 'order_repo.go']);
   });
 
   it('resolves the same field shape identically across two service files', () => {
-    assert.ok(callsFromFileToFile().includes('wave_service.go:Release → DeleteItem@order_repo.go'));
-    assert.ok(callsFromFileToFile().includes('wave_service.go:Queue → GetPickQueue@order_repo.go'));
-    assert.ok(
-      callsFromFileToFile().includes('pick_service.go:StartSession → DeleteItem@order_repo.go'),
-    );
-    assert.ok(callsFromFileToFile().includes('picking.go:Queue → GetPickQueue@order_repo.go'));
+    assertIncludesAll(callsFromFileToFile(result), [
+      'wave_service.go:Release → DeleteItem@order_repo.go',
+      'wave_service.go:Queue → GetPickQueue@order_repo.go',
+      'pick_service.go:StartSession → DeleteItem@order_repo.go',
+      'picking.go:Queue → GetPickQueue@order_repo.go',
+    ]);
   });
 });
 
 describe('Go grouped type declaration scoping (#2837)', () => {
-  const callsFromFileToFile = (): string[] =>
-    getRelationships(result, 'CALLS').map(
-      (e) =>
-        `${e.sourceFilePath.split('/').at(-1)}:${e.source} → ` +
-        `${e.target}@${posix.basename(e.targetFilePath)}`,
-    );
-  let result: PipelineResult;
+  let rows: string[];
   before(async () => {
-    result = await analyzeFixture('lang-resolution/go-grouped-type-decl');
+    rows = callsFromFileToFile(await analyzeFixture('lang-resolution/go-grouped-type-decl'));
   });
   it('resolves a field receiver whose struct is declared plainly', () => {
-    assert.ok(callsFromFileToFile().includes('wave_service.go:Release → DeleteItem@order_repo.go'));
+    assert.ok(rows.includes('wave_service.go:Release → DeleteItem@order_repo.go'));
   });
 
   it('resolves a field receiver whose struct is declared second in a grouped block', () => {
-    assert.ok(callsFromFileToFile().includes('pick_service.go:Release → DeleteItem@order_repo.go'));
+    assert.ok(rows.includes('pick_service.go:Release → DeleteItem@order_repo.go'));
   });
 
   it('resolves a field receiver whose struct is declared first in a grouped block', () => {
-    assert.ok(callsFromFileToFile().includes('sort_service.go:Release → DeleteItem@order_repo.go'));
+    assert.ok(rows.includes('sort_service.go:Release → DeleteItem@order_repo.go'));
   });
 
   it('emits the same field-receiver edges for plain and grouped declarations', () => {
-    const rows = callsFromFileToFile();
     const forFile = (f: string): string[] =>
       rows
         .filter((r) => r.startsWith(`${f}:`))
@@ -239,8 +241,8 @@ describe('Go interface dispatch from a decorator (#2836)', () => {
     assertIncludesAll(
       decoratorSelf.map((e) => `${e.source}→${e.target}:${e.rel.reason}@${e.rel.confidence}`),
       [
-        'DeleteItem→DeleteItem:interface-dispatch-self@0.85',
-        'Count→Count:interface-dispatch-self@0.85',
+        `DeleteItem→DeleteItem:interface-dispatch-self@${EdgeConfidence.resolvedReference}`,
+        `Count→Count:interface-dispatch-self@${EdgeConfidence.resolvedReference}`,
       ],
     );
     assert.equal(
@@ -265,14 +267,10 @@ describe('Go interface dispatch from a decorator (#2836)', () => {
       nodeOwners.has(owningTypeName(result, e.rel.sourceId)),
     );
     assert.ok(nodeSelf.length >= 3);
-    assert.equal(
-      nodeSelf.every((e) => e.rel.reason === 'interface-dispatch-self'),
-      true,
-    );
-    assert.equal(
-      nodeSelf.every((e) => e.rel.confidence === 0.85),
-      true,
-    );
+    for (const { rel } of nodeSelf) {
+      assert.equal(rel.reason, 'interface-dispatch-self');
+      assert.equal(rel.confidence, EdgeConfidence.resolvedReference);
+    }
   });
 
   it('still dispatches from the decorator to the other implementation', () => {

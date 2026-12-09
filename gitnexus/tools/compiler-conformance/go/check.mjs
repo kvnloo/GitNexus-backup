@@ -70,7 +70,7 @@ function recordLocalDecl(parsedFilePath, relFile, def, graph, nodeLookup, state)
   }
   const graphNode = graphId ? graph.getNode(graphId) : undefined;
   const fallbackName =
-    typeof def.qualifiedName === 'string' ? def.qualifiedName.split('.').pop() : undefined;
+    typeof def.qualifiedName === 'string' ? def.qualifiedName.split('.').at(-1) : undefined;
   state.declarations.set(canonical, {
     id: canonical,
     kind: def.type,
@@ -443,7 +443,8 @@ function discoverGoProjects() {
       }
     }
   }
-  return dirs.sort((a, b) => a.localeCompare(b));
+  dirs.sort((a, b) => a.localeCompare(b));
+  return dirs;
 }
 
 function runControls() {

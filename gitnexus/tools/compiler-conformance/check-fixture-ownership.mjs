@@ -31,6 +31,7 @@ const projectReaders = new Set([
   'useFixture',
   'writeFixtureRepo',
 ]);
+const renameFixtureWriters = new Set(['fixture', 'expectRename']);
 const rules = new Map([
   [
     'java',
@@ -241,7 +242,7 @@ function bindingFor(scope, identifier) {
   if (!imported) return {};
   if (required && !required.imported) return { module: required.module, imported };
   if (nameOf(init?.callee) === 'createRenameFixtureHelpers')
-    return { writesFixture: ['fixture', 'expectRename'].includes(nameOf(imported)) };
+    return { writesFixture: renameFixtureWriters.has(nameOf(imported)) };
   return {};
 }
 

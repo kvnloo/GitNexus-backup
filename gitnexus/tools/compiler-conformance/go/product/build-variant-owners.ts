@@ -20,7 +20,8 @@ it('keeps build-variant owners consistent across real workers, semantic registry
   const files = new Map<string, string>();
   const expected: string[] = [];
   const add = (file: string, body: string, tag = '') => {
-    files.set(file, `${tag ? `//go:build ${tag}\n\n` : ''}package example\n${body}\n`);
+    const buildConstraint = tag ? `//go:build ${tag}\n\n` : '';
+    files.set(file, `${buildConstraint}package example\n${body}\n`);
   };
   const own = (declaration: string, method: string, name = 'Run') => {
     expected.push(`Struct:${declaration}:Value -> Method:${method}:Value.${name}#0`);
@@ -96,7 +97,9 @@ it('keeps build-variant owners consistent across real workers, semantic registry
     const graphOwners = [...result.graph.iterRelationshipsByType('HAS_METHOD')]
       .map((edge) => `${edge.sourceId} -> ${edge.targetId}`)
       .sort(compareCodeUnits);
-    assert.deepEqual(graphOwners, expected.sort(compareCodeUnits));
+    const sortedExpected = [...expected];
+    sortedExpected.sort(compareCodeUnits);
+    assert.deepEqual(graphOwners, sortedExpected);
 
     const parsedFiles = [...files].map(([file, source]) => {
       const parsed = extractParsedFile(goScopeResolver.languageProvider, source, file);

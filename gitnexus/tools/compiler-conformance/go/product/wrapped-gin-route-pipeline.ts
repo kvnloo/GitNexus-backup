@@ -43,7 +43,8 @@ const routeView = (result: PipelineResult): string[] => {
       )}`,
     );
   });
-  return out.sort(compareCodeUnits);
+  out.sort(compareCodeUnits);
+  return out;
 };
 
 describe('wrapper-package gin route ingestion', () => {

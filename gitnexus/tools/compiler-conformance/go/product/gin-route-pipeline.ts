@@ -16,7 +16,6 @@
 import assert from 'node:assert/strict';
 import { describe, it, before } from 'node:test';
 import path from 'node:path';
-import type { GraphNode, GraphRelationship } from 'gitnexus-shared';
 import { runPipelineFromRepo } from '../../../../dist/core/ingestion/pipeline.js';
 import type { PipelineResult } from '../../../../dist/types/pipeline.js';
 
@@ -42,24 +41,12 @@ describe('gin / echo route ingestion pipeline', () => {
     { timeout: 300_000 },
   );
 
-  const nodes = (): readonly GraphNode[] => {
-    const out: GraphNode[] = [];
-    result.graph.forEachNode((node) => void out.push(node));
-    return out;
-  };
-
-  const relationships = (): readonly GraphRelationship[] => {
-    const out: GraphRelationship[] = [];
-    result.graph.forEachRelationship((rel) => void out.push(rel));
-    return out;
-  };
-
   /**
    * Unresolved fields are stringified rather than branched on, so a route that
    * lost its handler reads as the literal `'undefined'` in the diff.
    */
   const routes = (): readonly RouteView[] =>
-    nodes()
+    [...result.graph.iterNodes()]
       .filter((node) => node.label === 'Route')
       .map((node) => {
         const handler = result.graph.getNode(String(node.properties.handlerSymbolId));
@@ -144,22 +131,14 @@ describe('gin / echo route ingestion pipeline', () => {
   });
 
   it('does not mint a route from a RouterGroup handed to another function', () => {
-    assert.ok(
-      !routes()
-        .map((route) => route.identity)
-        .includes('GET /api/v1/legacy'),
-    );
-    assert.ok(
-      !routes()
-        .map((route) => route.identity)
-        .includes('GET /legacy'),
-    );
+    const identities = new Set(routes().map((route) => route.identity));
+    assert.ok(!identities.has('GET /api/v1/legacy'));
+    assert.ok(!identities.has('GET /legacy'));
   });
 
   it('draws the symbol-level HANDLES_ROUTE edge with gin provenance', () => {
-    const edge = relationships().find(
+    const edge = [...result.graph.iterRelationshipsByType('HANDLES_ROUTE')].find(
       (rel) =>
-        rel.type === 'HANDLES_ROUTE' &&
         rel.targetId === 'Route:POST /api/v1/admin/seasons/:seasonId/rounds/:roundId/unfinalize' &&
         result.graph.getNode(rel.sourceId)?.label === 'Method',
     );
@@ -173,9 +152,8 @@ describe('gin / echo route ingestion pipeline', () => {
   });
 
   it('draws HANDLES_ROUTE for an unaliased versioned handler package', () => {
-    const edge = relationships().find(
+    const edge = [...result.graph.iterRelationshipsByType('HANDLES_ROUTE')].find(
       (rel) =>
-        rel.type === 'HANDLES_ROUTE' &&
         rel.targetId === 'Route:GET /api/v1/status' &&
         result.graph.getNode(rel.sourceId)?.label === 'Function',
     );
@@ -186,14 +164,11 @@ describe('gin / echo route ingestion pipeline', () => {
   });
 
   it('links the handler to the service method it calls', () => {
-    const calls = relationships()
-      .filter((rel) => rel.type === 'CALLS')
-      .map(
-        (rel) =>
-          `${String(result.graph.getNode(rel.sourceId)?.properties.name)} -> ${String(
-            result.graph.getNode(rel.targetId)?.properties.name,
-          )}`,
-      );
-    assert.ok(calls.includes('UnfinalizeRoundHandle -> UnfinalizeRound'));
+    const linked = [...result.graph.iterRelationshipsByType('CALLS')].some(
+      (rel) =>
+        result.graph.getNode(rel.sourceId)?.properties.name === 'UnfinalizeRoundHandle' &&
+        result.graph.getNode(rel.targetId)?.properties.name === 'UnfinalizeRound',
+    );
+    assert.ok(linked);
   });
 });

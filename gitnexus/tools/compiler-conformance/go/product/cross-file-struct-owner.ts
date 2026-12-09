@@ -135,7 +135,7 @@ describe('Go semantic member ownership (#3558, #3559)', () => {
         assert.ok(def.ownerId);
         const owner = defs.get(def.ownerId);
         assert.ok(owner);
-        const name = def.qualifiedName?.split('.').pop();
+        const name = def.qualifiedName?.split('.').at(-1);
         assert.ok(name);
         if (name.startsWith('Unnamed')) {
           assert.equal(
@@ -150,7 +150,8 @@ describe('Go semantic member ownership (#3558, #3559)', () => {
         );
         return `${resolveDefGraphId(owner.filePath, owner, lookup)} -> ${resolveDefGraphId(def.filePath, def, lookup)}`;
       });
-    assert.deepEqual(owners.sort(compareCodeUnits), EXPECTED_OWNERS);
+    owners.sort(compareCodeUnits);
+    assert.deepEqual(owners, EXPECTED_OWNERS);
   });
 
   it('does not cache fabricated owner IDs or ownership edges from parser workers', async () => {

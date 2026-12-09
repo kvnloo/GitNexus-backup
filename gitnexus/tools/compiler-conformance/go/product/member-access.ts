@@ -50,29 +50,31 @@ describe('Go inc/dec write access tracking (Phase B)', () => {
 });
 
 describe('Go pointer-receiver field chains (#2766)', () => {
-  const calls = (): string[] => edgeSet(getRelationships(result, 'CALLS'));
-  const accesses = (): string[] =>
-    getRelationships(result, 'ACCESSES').map((e) => `${e.source} → ${e.target}:${e.targetLabel}`);
-  let result: PipelineResult;
+  let calls: Set<string>;
+  let accessEdges: Set<string>;
+  let labeledAccesses: string[];
   before(async () => {
-    result = await analyzeFixture('lang-resolution/go-pointer-receiver-field-chain');
+    const result = await analyzeFixture('lang-resolution/go-pointer-receiver-field-chain');
+    calls = new Set(edgeSet(getRelationships(result, 'CALLS')));
+    const accesses = getRelationships(result, 'ACCESSES');
+    accessEdges = new Set(edgeSet(accesses));
+    labeledAccesses = accesses.map((e) => `${e.source} → ${e.target}:${e.targetLabel}`);
+    labeledAccesses.sort(compareCodeUnits);
   });
   it('retargets the field ACCESSES to the property, not the method', () => {
     // Unlabeled on purpose: the negative must reject `→ Work` under ANY target
     // kind, which the kind-qualified rows below cannot express.
-    const accessEdges = edgeSet(getRelationships(result, 'ACCESSES'));
-    assert.ok(accessEdges.includes('RunSamePackage → dep'));
-    assert.ok(!accessEdges.includes('RunSamePackage → Work'));
+    assert.ok(accessEdges.has('RunSamePackage → dep'));
+    assert.ok(!accessEdges.has('RunSamePackage → Work'));
   });
 
   it('emits no method-targeted ACCESSES for a value receiver either', () => {
-    const accessEdges = edgeSet(getRelationships(result, 'ACCESSES'));
-    assert.ok(accessEdges.includes('RunFromValueReceiver → impl'));
-    assert.ok(!accessEdges.includes('RunFromValueReceiver → DoWork'));
+    assert.ok(accessEdges.has('RunFromValueReceiver → impl'));
+    assert.ok(!accessEdges.has('RunFromValueReceiver → DoWork'));
   });
 
   it('emits exactly the expected ACCESSES set, target kinds included', () => {
-    assert.deepEqual(accesses().sort(compareCodeUnits), [
+    assert.deepEqual(labeledAccesses, [
       // #2782 review: callee position is a POSITION, not a verdict. Go
       // dispatches `c.OnEvent()` through a func-typed struct field with exactly
       // the same syntax as a method call, so the capture layer cannot decide
@@ -95,12 +97,12 @@ describe('Go pointer-receiver field chains (#2766)', () => {
   });
 
   it('still emits the call through the func-typed field', () => {
-    assert.ok(calls().includes('CallFuncField → OnEvent'));
+    assert.ok(calls.has('CallFuncField → OnEvent'));
   });
 
   it('emits CALLS but no duplicate ACCESSES for a real method call', () => {
-    assert.ok(calls().includes('RealMethodCall → DoWork'));
+    assert.ok(calls.has('RealMethodCall → DoWork'));
     // Unlabeled: the duplicate must be absent under any target kind.
-    assert.ok(!edgeSet(getRelationships(result, 'ACCESSES')).includes('RealMethodCall → DoWork'));
+    assert.ok(!accessEdges.has('RealMethodCall → DoWork'));
   });
 });
