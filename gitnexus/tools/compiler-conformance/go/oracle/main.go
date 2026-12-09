@@ -11,6 +11,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"go/types"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -450,7 +451,8 @@ func (w *workspace) parseUnitFiles(u *pkgUnit) ([]*ast.File, error) {
 		if err != nil {
 			w.recordParseError(abs, src, err)
 		}
-		if af != nil {
+		// A malformed package clause leaves an empty recovery AST with no package identity.
+		if af != nil && af.Name.Name != "" {
 			parsed = append(parsed, af)
 		}
 	}
@@ -2358,6 +2360,29 @@ func nonNil[T any](s []T) []T {
 	return s
 }
 
+func (w *workspace) writeReport(includeTests bool, output io.Writer) error {
+	var activeUnits []*pkgUnit
+	for _, u := range w.allUnits {
+		if !includeTests && (u.isTest || u.isXTest) {
+			continue
+		}
+		if _, err := w.checkUnit(u); err != nil {
+			return fmt.Errorf("check package %s: %w", u.importPath, err)
+		}
+		activeUnits = append(activeUnits, u)
+	}
+	w.allUnits = activeUnits
+
+	report := w.buildReport()
+	enc := json.NewEncoder(output)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(report); err != nil {
+		return fmt.Errorf("encode json: %w", err)
+	}
+	return nil
+}
+
 func main() {
 	includeTests := flag.Bool("tests", false, "include *_test.go files when checking packages")
 	flag.Parse()
@@ -2373,22 +2398,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	var activeUnits []*pkgUnit
-	for _, u := range w.allUnits {
-		if !*includeTests && (u.isTest || u.isXTest) {
-			continue
-		}
-		activeUnits = append(activeUnits, u)
-		_, _ = w.checkUnit(u)
-	}
-	w.allUnits = activeUnits
-
-	report := w.buildReport()
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(report); err != nil {
-		fmt.Fprintf(os.Stderr, "encode json: %v\n", err)
+	if err := w.writeReport(*includeTests, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }

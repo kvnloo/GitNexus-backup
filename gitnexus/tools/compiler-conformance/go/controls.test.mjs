@@ -178,6 +178,45 @@ test('enforces module isolation without go.work and resolves cross-module import
   ]);
 });
 
+test('refuses partial reports when an active source disappears after discovery', () => {
+  const result = goCommand(
+    path.join(GO_DIR, 'oracle'),
+    'test',
+    '-count=1',
+    '-run',
+    '^TestRemovedSourceAbortsReport$',
+    '.',
+  );
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
+for (const filename of ['a.go', 'z.go', 'bad_test.go']) {
+  test(`compares a malformed package clause in ${filename} without losing valid siblings`, (t) => {
+    const dir = makeTempProject({
+      'go.mod': 'module example.org/clause\ngo 1.21\n',
+      'valid.go': 'package valid\nfunc Ground() {}\nfunc Caller() { Ground() }\n',
+      [filename]: 'func Broken() {}\n',
+    });
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+    const command = filename.endsWith('_test.go') ? 'test' : 'build';
+    const rejected = goCommand(dir, command, '.');
+    const message = "expected 'package', found 'func'";
+    assert.equal(rejected.status, 1);
+    assert.ok((rejected.stdout + rejected.stderr).includes(`${filename}:1:1: ${message}`));
+    assert.equal(goCommand(dir, 'build', 'valid.go').status, 0);
+
+    const report = runGoOracle(dir);
+    assert.deepEqual(report.diagnostics, [
+      { file: filename, line: 1, column: 0, code: 'parse', message, category: 'error' },
+    ]);
+    assert.deepEqual(
+      report.sites.map((site) => site.target),
+      ['valid.go#2:0'],
+    );
+  });
+}
+
 test('requires a root importer to be listed in go.work', (t) => {
   const dir = makeTempProject({
     'go.mod': 'module example.org/root\ngo 1.21\n',
