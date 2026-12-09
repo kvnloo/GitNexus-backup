@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { compareReports } from '../compare.mjs';
+import { compareCodeUnits, compareReports } from '../compare.mjs';
 import { goCallReport, runGoOracle } from './go-report.mjs';
 import { compareGoSnapshot, readGoSnapshot } from './check.mjs';
 
@@ -141,10 +141,12 @@ test('distinguishes value vs pointer receiver method sets and shadowed embedded 
 test('enforces module isolation without go.work and resolves cross-module imports with go.work', (t) => {
   const files = {
     'mod-a/go.mod': 'module example.com/moda\n\ngo 1.21\n',
-    'mod-a/lib/lib.go': 'package lib\n\nfunc Helper() int { return 7 }\n',
+    // The local call resolves from source, while math/bits requires the workspace export data.
+    'mod-a/lib/lib.go':
+      'package lib\nimport "math/bits"\nfunc Helper() int { return bits.Len(127) }\n',
     'mod-b/go.mod': 'module example.com/modb\n\ngo 1.21\n',
     'mod-b/main.go': [
-      'package main',
+      'package caller',
       '',
       'import "example.com/moda/lib"',
       '',
@@ -157,6 +159,9 @@ test('enforces module isolation without go.work and resolves cross-module import
 
   const isolated = makeTempProject(files);
   t.after(() => rmSync(isolated, { recursive: true, force: true }));
+  const rejected = goCommand(path.join(isolated, 'mod-b'), 'build', './...');
+  assert.equal(rejected.status, 1, rejected.stderr);
+  assert.match(rejected.stderr, /example\.com\/moda\/lib/);
   const isolatedReport = runGoOracle(isolated);
   assert.ok(
     isolatedReport.diagnostics.some((d) => d.message.includes('example.com/moda/lib')),
@@ -169,6 +174,8 @@ test('enforces module isolation without go.work and resolves cross-module import
     'go.work': 'go 1.21\n\nuse (\n\t./mod-a\n\t./mod-b\n)\n',
   });
   t.after(() => rmSync(workspaceDir, { recursive: true, force: true }));
+  const built = goCommand(workspaceDir, 'build', './mod-a/...', './mod-b/...');
+  assert.equal(built.status, 0, built.stderr);
   const wsReport = runGoOracle(workspaceDir);
   assert.deepEqual(wsReport.diagnostics, []);
   assert.equal(wsReport.sites.length, 1);
@@ -361,6 +368,12 @@ test('handles internal *_test.go and external _test packages via Origin and cros
   );
 });
 
+function implementationPairs(report) {
+  return new Set(
+    report.heritage.filter((h) => h.kind === 'IMPLEMENTS').map((h) => `${h.from}->${h.to}`),
+  );
+}
+
 test('prevents invalid-type conflation across distinct unresolved external packages', (t) => {
   const dir = makeTempProject({
     'go.mod': 'module example.com/ext\n\ngo 1.21\n',
@@ -387,10 +400,7 @@ test('prevents invalid-type conflation across distinct unresolved external packa
   });
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
-  const report = runGoOracle(dir);
-  const pairs = new Set(
-    report.heritage.filter((h) => h.kind === 'IMPLEMENTS').map((h) => `${h.from}->${h.to}`),
-  );
+  const pairs = implementationPairs(runGoOracle(dir));
   assert.equal(pairs.has('b/b.go#3:5->a/a.go#3:5'), false);
   assert.equal(pairs.has('c/c.go#3:5->a/a.go#3:5'), true);
 });
@@ -431,10 +441,7 @@ test('distinguishes array lengths and nested anonymous structs/interfaces with i
   });
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
-  const report = runGoOracle(dir);
-  const pairs = new Set(
-    report.heritage.filter((h) => h.kind === 'IMPLEMENTS').map((h) => `${h.from}->${h.to}`),
-  );
+  const pairs = implementationPairs(runGoOracle(dir));
   assert.equal(pairs.has('b/b.go#3:5->a/a.go#3:5'), true);
   assert.equal(pairs.has('b/b.go#5:5->a/a.go#3:5'), false);
   assert.equal(pairs.has('c/c.go#3:5->a/a.go#4:5'), false);
@@ -469,6 +476,89 @@ test('distinguishes array lengths and nested anonymous structs/interfaces with i
   assert.match(rejected.stderr, /wrong type for method Wrap/);
 });
 
+test('preserves package identity of anonymous members inside unavailable generic types', (t) => {
+  // With the external Box missing, go/types can discard the entire type argument.
+  const cases = [
+    { name: 'Field', arg: 'struct{Public, private int}' },
+    { name: 'Blank', arg: 'struct{_ int}' },
+    { name: 'Embedded', arg: 'struct{*int}' },
+    { name: 'Method', arg: 'interface{seal()}' },
+    { name: 'Public', arg: 'struct{Public int}', shared: true },
+    { name: 'PublicMethod', arg: 'interface{Read()}', shared: true },
+    { name: 'PublicEmbed', arg: 'struct{*api.Cell[int,string]}', shared: true },
+  ];
+  const module = 'example.org/members';
+  const dependency = 'example.org/api';
+  // A package import path distinguishes private names even when package clauses agree.
+  const header = `package model\nimport api "${dependency}"\n`;
+  const implementation = (owner) =>
+    header +
+    `type ${owner} struct{}\n` +
+    cases.map(({ name, arg }) => `func (${owner}) Use${name}(api.Box[${arg}]) {}\n`).join('');
+  const dir = makeTempProject({
+    'go.mod': `module ${module}\ngo 1.21\n`,
+    'a/spec.go':
+      header +
+      cases
+        .map(({ name, arg }) => `type ${name} interface{ Use${name}(api.Box[${arg}]) }\n`)
+        .join(''),
+    'a/impl.go': implementation('Local'),
+    'b/impl.go': implementation('Foreign'),
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const report = runGoOracle(dir);
+  assert.ok(report.diagnostics.some((d) => d.code === 'go-list' && d.message.includes(dependency)));
+  const declarations = new Map(report.declarations.map((d) => [d.id, d]));
+  for (const { name, shared } of cases) {
+    const expected = shared ? ['Foreign', 'Local'] : ['Local'];
+    const edges = report.heritage.filter(
+      (e) => e.kind === 'IMPLEMENTS' && declarations.get(e.to).name === name,
+    );
+    const implementors = edges.map((e) => declarations.get(e.from).name);
+    implementors.sort(compareCodeUnits);
+    assert.deepEqual(implementors, expected, name);
+    const methods = report.methodImpls.filter((e) => declarations.get(e.interfaceId).name === name);
+    const methodOwners = methods.map((e) => {
+      const from = declarations.get(e.from);
+      const to = declarations.get(e.to);
+      assert.equal(from.ownerId, e.structId);
+      assert.equal(to.ownerId, e.interfaceId);
+      assert.equal(from.name, `Use${name}`);
+      assert.equal(to.name, from.name);
+      return from.ownerName;
+    });
+    methodOwners.sort(compareCodeUnits);
+    assert.deepEqual(methodOwners, expected, name);
+  }
+
+  writeSources(dir, {
+    'go.mod': `module ${module}\ngo 1.21\nrequire ${dependency} v0.0.0\nreplace ${dependency} => ./dep\n`,
+    'dep/go.mod': `module ${dependency}\ngo 1.21\n`,
+    'dep/api.go': 'package api\ntype Box[T any] struct{ V T }\ntype Cell[A,B any] struct{}\n',
+    'proof/accept.go':
+      `package proof\nimport (a "${module}/a"; b "${module}/b")\n` +
+      cases.map(({ name }) => `var _ a.${name} = a.Local{}\n`).join('') +
+      cases
+        .filter((c) => c.shared)
+        .map(({ name }) => `var _ a.${name} = b.Foreign{}\n`)
+        .join(''),
+  });
+  const accepted = goCommand(dir, 'build', './proof');
+  assert.equal(accepted.status, 0, accepted.stderr);
+  const privateCases = cases.filter((c) => !c.shared);
+  writeSources(dir, {
+    'proof/reject.go':
+      `package proof\nimport (a "${module}/a"; b "${module}/b")\n` +
+      privateCases.map(({ name }) => `var _ a.${name} = b.Foreign{}\n`).join(''),
+  });
+  const rejected = goCommand(dir, 'build', './proof');
+  assert.equal(rejected.status, 1, rejected.stderr);
+  for (const { name } of privateCases) {
+    assert.ok(rejected.stderr.includes(`wrong type for method Use${name}`), rejected.stderr);
+  }
+});
+
 test('canonicalizes single- and multi-arg generic external types without cross-package conflation', (t) => {
   const dir = makeTempProject({
     'go.mod': 'module example.com/extgen\n\ngo 1.21\n',
@@ -497,10 +587,7 @@ test('canonicalizes single- and multi-arg generic external types without cross-p
   });
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
-  const report = runGoOracle(dir);
-  const pairs = new Set(
-    report.heritage.filter((h) => h.kind === 'IMPLEMENTS').map((h) => `${h.from}->${h.to}`),
-  );
+  const pairs = implementationPairs(runGoOracle(dir));
   assert.equal(pairs.has('b/b.go#3:5->a/a.go#3:5'), true);
   assert.equal(pairs.has('b/b.go#5:5->a/a.go#3:5'), false);
   assert.equal(pairs.has('c/c.go#3:5->a/a.go#3:5'), false);

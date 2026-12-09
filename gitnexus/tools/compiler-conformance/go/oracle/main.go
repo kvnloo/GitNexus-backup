@@ -1196,12 +1196,7 @@ func (w *workspace) indexFuncDecl(
 	w.registerDecl(d.Name.Pos(), fd)
 }
 
-func (w *workspace) indexUnitFileDeclarations(
-	u *pkgUnit,
-	af *ast.File,
-	isTestFile bool,
-	seenID map[string]bool,
-) {
+func visitTypeAndFuncDecls(af *ast.File, visitType func(*ast.TypeSpec), visitFunc func(*ast.FuncDecl)) {
 	for _, decl := range af.Decls {
 		switch d := decl.(type) {
 		case *ast.GenDecl:
@@ -1210,13 +1205,25 @@ func (w *workspace) indexUnitFileDeclarations(
 			}
 			for _, spec := range d.Specs {
 				if ts, ok := spec.(*ast.TypeSpec); ok {
-					w.indexTypeSpec(u, af, ts, isTestFile, seenID)
+					visitType(ts)
 				}
 			}
 		case *ast.FuncDecl:
-			w.indexFuncDecl(u, af, d, isTestFile, seenID)
+			visitFunc(d)
 		}
 	}
+}
+
+func (w *workspace) indexUnitFileDeclarations(
+	u *pkgUnit,
+	af *ast.File,
+	isTestFile bool,
+	seenID map[string]bool,
+) {
+	visitTypeAndFuncDecls(af,
+		func(ts *ast.TypeSpec) { w.indexTypeSpec(u, af, ts, isTestFile, seenID) },
+		func(d *ast.FuncDecl) { w.indexFuncDecl(u, af, d, isTestFile, seenID) },
+	)
 }
 
 func (w *workspace) backfillStructEmbedded(
@@ -1267,21 +1274,10 @@ func (w *workspace) backfillUnitFile(
 	af *ast.File,
 	structByID map[string]*structRecord,
 ) {
-	for _, decl := range af.Decls {
-		switch d := decl.(type) {
-		case *ast.GenDecl:
-			if d.Tok != token.TYPE {
-				continue
-			}
-			for _, spec := range d.Specs {
-				if ts, ok := spec.(*ast.TypeSpec); ok {
-					w.backfillStructEmbedded(u, ts, structByID)
-				}
-			}
-		case *ast.FuncDecl:
-			w.backfillMethodOwner(u, d)
-		}
-	}
+	visitTypeAndFuncDecls(af,
+		func(ts *ast.TypeSpec) { w.backfillStructEmbedded(u, ts, structByID) },
+		func(d *ast.FuncDecl) { w.backfillMethodOwner(u, d) },
+	)
 }
 
 func (w *workspace) indexPrimaryUnit(u *pkgUnit, seenID map[string]bool) {
@@ -2081,6 +2077,7 @@ func canonicalArrayLength(info *types.Info, lenExpr ast.Expr) (string, bool) {
 
 type invalidSigCtx struct {
 	info             *types.Info
+	pkg              *types.Package
 	lookupScope      *types.Scope
 	imports          map[string]string
 	hasUnresolvedDot bool
@@ -2134,11 +2131,40 @@ func resolvedIdentTypeName(ctx invalidSigCtx, id *ast.Ident) (string, bool) {
 	return canonicalTypeNameObj(obj)
 }
 
+// An embedded struct field takes the unqualified type name, without * or type arguments.
+func embeddedFieldName(expr ast.Expr) *ast.Ident {
+	switch e := expr.(type) {
+	case *ast.Ident:
+		return e
+	case *ast.SelectorExpr:
+		return e.Sel
+	case *ast.StarExpr:
+		return embeddedFieldName(e.X)
+	case *ast.IndexExpr:
+		return embeddedFieldName(e.X)
+	case *ast.IndexListExpr:
+		return embeddedFieldName(e.X)
+	}
+	return nil
+}
+
+func embeddedFieldID(pkg *types.Package, field *ast.Field, isInterface bool) (string, bool) {
+	if isInterface || len(field.Names) != 0 {
+		return "", true // Only embedded struct fields introduce an implicit name.
+	}
+	name := embeddedFieldName(field.Type)
+	if name == nil {
+		return "", false
+	}
+	return types.Id(pkg, name.Name), true
+}
+
 func (w *workspace) canonicalMembers(ctx invalidSigCtx, fields *ast.FieldList, isInterface bool) (string, bool) {
 	var members []string
 	for _, f := range fields.List {
-		fieldType, ok := w.canonicalTypeExpr(ctx, f.Type)
-		if !ok {
+		fieldType, typeOK := w.canonicalTypeExpr(ctx, f.Type)
+		embeddedID, nameOK := embeddedFieldID(ctx.pkg, f, isInterface)
+		if !typeOK || !nameOK {
 			return "", false
 		}
 		tag := ""
@@ -2150,12 +2176,12 @@ func (w *workspace) canonicalMembers(ctx invalidSigCtx, fields *ast.FieldList, i
 			}
 		}
 		if len(f.Names) == 0 {
-			members = append(members, fmt.Sprintf("embed:%q:%q", fieldType, tag))
+			members = append(members, fmt.Sprintf("embed:%q:%q:%q", embeddedID, fieldType, tag))
 		}
 		for _, name := range f.Names {
-			// types.Implements already checked field identity, including package
-			// identity for unexported names. Preserve each name and tag here.
-			members = append(members, fmt.Sprintf("%q:%q:%q", name.Name, fieldType, tag))
+			// An unavailable generic base can erase the entire type argument,
+			// including the package that owns a private field or method.
+			members = append(members, fmt.Sprintf("%q:%q:%q", types.Id(ctx.pkg, name.Name), fieldType, tag))
 		}
 	}
 	if isInterface {
@@ -2291,7 +2317,7 @@ func (w *workspace) appendFieldListSignature(
 
 func (w *workspace) canonicalInvalidSignature(pos token.Pos) ([]string, bool) {
 	fi, ok := w.funcAstByPos[pos]
-	if !ok || fi.ftype == nil || fi.file == nil || fi.unit == nil {
+	if !ok || fi.ftype == nil || fi.file == nil || fi.unit == nil || fi.unit.pkg == nil {
 		return nil, false
 	}
 	imports, hasUnresolvedDot := w.collectFileImportAliases(fi.file)
@@ -2299,11 +2325,12 @@ func (w *workspace) canonicalInvalidSignature(pos token.Pos) ([]string, bool) {
 	if lookupScope == nil {
 		lookupScope = fi.unit.info.Scopes[fi.file]
 	}
-	if lookupScope == nil && fi.unit.pkg != nil {
+	if lookupScope == nil {
 		lookupScope = fi.unit.pkg.Scope()
 	}
 	ctx := invalidSigCtx{
 		info:             fi.unit.info,
+		pkg:              fi.unit.pkg,
 		lookupScope:      lookupScope,
 		imports:          imports,
 		hasUnresolvedDot: hasUnresolvedDot,
