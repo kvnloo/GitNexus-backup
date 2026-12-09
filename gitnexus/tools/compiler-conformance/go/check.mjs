@@ -177,6 +177,8 @@ const RELATIONSHIP_RECORDERS = {
     const site = relationshipSite('CALLS', rel, file);
     if (site?.start !== site?.end) {
       out.publishedSites.push({ ...site, caller: from, target: to });
+    } else {
+      out.unlocatedCalls.add(publishedPairKey(file, from, to));
     }
   },
   IMPORTS(rel, _graphIdToCanonical, fileIdToRel, _propertyKeyByGraphId, out) {
@@ -234,6 +236,7 @@ export function extractGitNexusGoSnapshot(result, observation) {
     callEdges: [],
     packageCalls: [],
     publishedSites: [],
+    unlocatedCalls: new Set(),
     imports: [],
     heritage: [],
     methodImpls: [],
@@ -260,6 +263,7 @@ export function extractGitNexusGoSnapshot(result, observation) {
       edges: relOut.callEdges,
     },
     publishedSites: relOut.publishedSites,
+    unlocatedCalls: relOut.unlocatedCalls,
     packageCalls: relOut.packageCalls,
     imports: relOut.imports,
     heritage: relOut.heritage,
@@ -304,14 +308,34 @@ function publishedSiteKey({ file, start, end, caller, target }) {
   return JSON.stringify([file, start, end, caller, target]);
 }
 
-function checkPublishedSites(oracle, actual) {
-  const valid = new Set(oracle.sites.map(publishedSiteKey));
+function publishedPairKey(file, caller, target) {
+  return JSON.stringify([file, caller, target]);
+}
+
+function checkStoredRanges(sites, actual) {
+  const valid = new Set(sites.map(publishedSiteKey));
+  const stored = new Set();
   for (const site of actual.publishedSites) {
+    const key = publishedSiteKey(site);
     assert.ok(
-      valid.has(publishedSiteKey(site)),
+      valid.has(key),
       `Unexpected published CALLS at ${site.file}:${site.start}..${site.end}: ${site.caller} -> ${site.target}`,
     );
+    stored.add(key);
   }
+  // An edge with only a caller and target can represent multiple calls. When
+  // all edges for a pair carry ranges, each compiler site must survive.
+  for (const site of sites) {
+    assert.ok(
+      stored.has(publishedSiteKey(site)) ||
+        actual.unlocatedCalls.has(publishedPairKey(site.file, site.caller, site.target)),
+      `Missing published CALLS at ${site.file}:${site.start}..${site.end}: ${site.target}`,
+    );
+  }
+}
+
+function checkPublishedSites(oracle, actual) {
+  checkStoredRanges(oracle.sites, actual);
   const packageCalls = new Map(
     oracle.sites
       .filter((site) => !site.caller)

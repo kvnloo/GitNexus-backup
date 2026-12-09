@@ -5,12 +5,9 @@ import { runPipelineFromRepo } from '../../../dist/core/ingestion/pipeline.js';
 import { compareGoSnapshot, extractGitNexusGoSnapshot, readGoSnapshot } from './check.mjs';
 import { runGoOracle } from './go-report.mjs';
 
-async function namespaceFixture() {
+async function fixtureGraph(name) {
   const dir = fileURLToPath(
-    new URL(
-      '../../../test/fixtures/compiler-conformance/go-namespace-visibility/',
-      import.meta.url,
-    ),
+    new URL(`../../../test/fixtures/compiler-conformance/${name}/`, import.meta.url),
   );
   const oracle = runGoOracle(dir);
   let observation;
@@ -20,6 +17,11 @@ async function namespaceFixture() {
     },
   });
   compareGoSnapshot(oracle, extractGitNexusGoSnapshot(result, observation));
+  return { oracle, result, observation };
+}
+
+async function namespaceFixture() {
+  const { oracle, result, observation } = await fixtureGraph('go-namespace-visibility');
   const maker = [...result.graph.iterRelationshipsByType('CALLS')].find(
     (edge) => edge.sourceId.endsWith(':ChainUpper') && edge.targetId.endsWith(':Maker'),
   );
@@ -76,5 +78,25 @@ test('requires a published package initializer edge when its reference binding s
   assert.throws(
     () => compareGoSnapshot(oracle, actual),
     /Missing published package-level CALLS at main\.go:18:9\.\.18:12/,
+  );
+});
+
+test('requires both stored ranges for two calls to the same method', async () => {
+  const { oracle, result, observation } = await fixtureGraph('go-promoted-methods');
+  const calls = [...result.graph.iterRelationshipsByType('CALLS')];
+  const first = calls.find((edge) => edge.id.endsWith(':10:5:10:15'));
+  const second = calls.find((edge) => edge.id.endsWith(':12:5:12:19'));
+  assert.ok(first && second);
+  assert.equal(first.sourceId, second.sourceId);
+  assert.equal(first.targetId, second.targetId);
+  assert.equal(result.graph.removeRelationship(first.id), true);
+
+  const actual = extractGitNexusGoSnapshot(result, observation);
+  const target = oracle.sites.find((site) => site.file === 'app/main.go' && site.start === '10:5');
+  assert.ok(target);
+  assert.equal(actual.callReport.sites.filter((site) => site.target === target.target).length, 2);
+  assert.throws(
+    () => compareGoSnapshot(oracle, actual),
+    /Missing published CALLS at app\/main\.go:10:5\.\.10:15/,
   );
 });
