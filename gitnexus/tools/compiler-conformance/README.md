@@ -120,9 +120,11 @@ node tools/compiler-conformance/compare.mjs compiler.json analyzer.json
 
 ## Go fixtures
 
-After `npm run build`, run `node tools/compiler-conformance/go/check.mjs` (or `npm run test:conformance:go`) from `gitnexus/` with Go 1.23+ on `PATH` (or `GO=/path/to/go`). It runs the oracle unit and negative controls (`controls.test.mjs`), then compares every `go-*` project under `test/fixtures/compiler-conformance/` and `test/fixtures/lang-resolution/`. Pass one or more project directories to compare only those fixtures.
+After `npm run build`, run `npm run test:conformance:go` from `gitnexus/` with Go 1.23+ on `PATH` (or `GO=/path/to/go`). It compares each `go-*` project under `test/fixtures/{compiler-conformance,lang-resolution,cross-file-binding}/` against Go's type checker. Add the expected number of compiler call sites to the manifest when adding or migrating a project. An extra call, missing declaration, wrong target or smaller site count fails the comparison. The [manifest](go/projects.json) and [mutation controls](go/controls.test.mjs) pin these contracts.
 
-See [the Go conformance guide](go/README.md) for report fields, offline stdlib loading, diagnostics pinning (`go/diagnostics.json`), and `diagnosticsOnly` / `compilerExclusions` entries (`go/projects.json`).
+The command also checks the built CLI's graph metadata, access edges, runtime dispatch, framework routes, workers and incremental analysis. Put those assertions in the [Go product checks](go/product). The [shared fixture ownership check](check-fixture-ownership.mjs) rejects Go compiler projects and Go file maps passed to resolver fixture helpers from Vitest. It also detects inline Go inputs in resolver integration suites. On Windows and macOS, the release workflow runs `node tools/compiler-conformance/go/check-products.mjs --platform` against the native worker and storage backends.
+
+For one fixture, pass its directory to `node tools/compiler-conformance/go/check.mjs`. The [Go conformance guide](go/README.md) describes the report fields, offline imports and diagnostic pins.
 
 ## Coverage credit and adding a provider
 

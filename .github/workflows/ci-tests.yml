@@ -86,9 +86,9 @@ jobs:
           name: ${{ matrix.provider }}-conformance-coverage
           path: gitnexus/coverage/conformance/
 
-  java-platform-conformance:
+  platform-conformance:
     if: fromJSON(inputs.plan).release
-    name: Java platform conformance (${{ matrix.os }})
+    name: Go and Java platform conformance (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -114,6 +114,9 @@ jobs:
       - name: Check persisted Java behavior and non-ASCII paths
         working-directory: gitnexus
         run: node tools/compiler-conformance/java/check-products.mjs --platform
+      - name: Check Go worker and incremental behavior
+        working-directory: gitnexus
+        run: node tools/compiler-conformance/go/check-products.mjs --platform
 
   benchmark-baseline:
     if: fromJSON(inputs.plan).release
@@ -2144,7 +2147,7 @@ jobs:
         coverage-merge,
         abi-assert,
         cross-platform,
-        java-platform-conformance,
+        platform-conformance,
         benchmarks,
         eval-tests,
         eval-containment-linux,
