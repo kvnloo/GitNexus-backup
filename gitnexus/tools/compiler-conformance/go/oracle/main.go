@@ -2081,6 +2081,20 @@ type invalidSigCtx struct {
 	lookupScope      *types.Scope
 	imports          map[string]string
 	hasUnresolvedDot bool
+	knownTypes       *signatureTypes
+}
+
+// Two recovered signatures share these keys for the parts go/types can still
+// identify. Identical also handles aliases inside composite types.
+type signatureTypes []types.Type
+
+func (known *signatureTypes) key(t types.Type) string {
+	i := slices.IndexFunc(*known, func(other types.Type) bool { return types.Identical(t, other) })
+	if i < 0 {
+		i = len(*known)
+		*known = append(*known, t)
+	}
+	return "#" + strconv.Itoa(i)
 }
 
 func (w *workspace) canonicalIndexExpr(
@@ -2106,19 +2120,15 @@ func (w *workspace) canonicalIndexExpr(
 	return baseStr + "[" + strings.Join(args, ", ") + "]", true
 }
 
-func canonicalTypeNameObj(obj types.Object) (string, bool) {
+func canonicalTypeNameObj(known *signatureTypes, obj types.Object) (string, bool) {
 	tn, ok := obj.(*types.TypeName)
 	if !ok || typeContainsInvalid(tn.Type()) {
 		return "", false
 	}
-	if tn.Pkg() == nil {
-		// Predeclared universe type (int, string, error, any, etc.).
-		return tn.Name(), true
-	}
-	if tn.Parent() != tn.Pkg().Scope() {
+	if tn.Pkg() != nil && tn.Parent() != tn.Pkg().Scope() {
 		return "", false
 	}
-	return tn.Pkg().Path() + "." + tn.Name(), true
+	return known.key(tn.Type()), true
 }
 
 func resolvedIdentTypeName(ctx invalidSigCtx, id *ast.Ident) (string, bool) {
@@ -2128,7 +2138,7 @@ func resolvedIdentTypeName(ctx invalidSigCtx, id *ast.Ident) (string, bool) {
 		// recording Uses for its arguments; look up lexically so builtins and local types still resolve.
 		_, obj = ctx.lookupScope.LookupParent(id.Name, id.Pos())
 	}
-	return canonicalTypeNameObj(obj)
+	return canonicalTypeNameObj(ctx.knownTypes, obj)
 }
 
 // An embedded struct field takes the unqualified type name, without * or type arguments.
@@ -2192,7 +2202,7 @@ func (w *workspace) canonicalMembers(ctx invalidSigCtx, fields *ast.FieldList, i
 }
 
 func resolvedSelectorTypeName(ctx invalidSigCtx, e *ast.SelectorExpr) (string, bool) {
-	if pkgType, resolved := canonicalTypeNameObj(ctx.info.Uses[e.Sel]); resolved {
+	if pkgType, resolved := canonicalTypeNameObj(ctx.knownTypes, ctx.info.Uses[e.Sel]); resolved {
 		return pkgType, true
 	}
 	if ctx.hasUnresolvedDot {
@@ -2213,8 +2223,17 @@ func (w *workspace) canonicalTypeExpr(ctx invalidSigCtx, expr ast.Expr) (string,
 	if expr == nil {
 		return "", false
 	}
-	if tv, ok := ctx.info.Types[expr]; ok && tv.Type != nil && !typeContainsInvalid(tv.Type) {
-		return types.TypeString(tv.Type, nil), true
+	tv := ctx.info.Types[expr]
+	if tv.Type == nil && !ctx.hasUnresolvedDot {
+		// An unavailable generic base can leave its arguments unchecked. Let
+		// the compiler resolve their real imports and types in the original scope.
+		checked := &types.Info{Types: make(map[ast.Expr]types.TypeAndValue)}
+		if types.CheckExpr(w.fset, ctx.pkg, expr.Pos(), expr, checked) == nil {
+			tv = checked.Types[expr]
+		}
+	}
+	if tv.IsType() && !typeContainsInvalid(tv.Type) {
+		return ctx.knownTypes.key(tv.Type), true
 	}
 	switch e := expr.(type) {
 	case *ast.StarExpr:
@@ -2315,7 +2334,7 @@ func (w *workspace) appendFieldListSignature(
 	return sig, true
 }
 
-func (w *workspace) canonicalInvalidSignature(pos token.Pos) ([]string, bool) {
+func (w *workspace) canonicalInvalidSignature(pos token.Pos, known *signatureTypes) ([]string, bool) {
 	fi, ok := w.funcAstByPos[pos]
 	if !ok || fi.ftype == nil || fi.file == nil || fi.unit == nil || fi.unit.pkg == nil {
 		return nil, false
@@ -2334,6 +2353,7 @@ func (w *workspace) canonicalInvalidSignature(pos token.Pos) ([]string, bool) {
 		lookupScope:      lookupScope,
 		imports:          imports,
 		hasUnresolvedDot: hasUnresolvedDot,
+		knownTypes:       known,
 	}
 	sig, ok := w.appendFieldListSignature(nil, "P:", fi.ftype.Params, ctx)
 	if !ok {
@@ -2366,8 +2386,9 @@ func (w *workspace) methodPairCompatible(im *types.Func, mset *types.MethodSet) 
 	if !typeContainsInvalid(im.Type()) && !typeContainsInvalid(cmFunc.Type()) {
 		return true
 	}
-	iSig, ok1 := w.canonicalInvalidSignature(im.Origin().Pos())
-	cSig, ok2 := w.canonicalInvalidSignature(cmFunc.Origin().Pos())
+	var known signatureTypes
+	iSig, ok1 := w.canonicalInvalidSignature(im.Origin().Pos(), &known)
+	cSig, ok2 := w.canonicalInvalidSignature(cmFunc.Origin().Pos(), &known)
 	return ok1 && ok2 && signaturesMatch(iSig, cSig)
 }
 

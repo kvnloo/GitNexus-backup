@@ -405,6 +405,89 @@ test('prevents invalid-type conflation across distinct unresolved external packa
   assert.equal(pairs.has('c/c.go#3:5->a/a.go#3:5'), true);
 });
 
+function sortedImplementationPairKeys(pairs) {
+  const keys = pairs.map((pair) => pair.join('.'));
+  keys.sort(compareCodeUnits);
+  return keys;
+}
+
+function goInterfaceAssignments(pairs) {
+  return pairs.map(([owner, name]) => `var _ ${name} = ${owner}{}\n`).join('');
+}
+
+test('preserves imported type identity when a method signature is only partly known', (t) => {
+  const module = 'example.org/identity';
+  const missing = 'example.org/unavailable';
+  const signatures = {
+    Direct: 'shared.T, api.Missing',
+    Slice: '[]shared.T, api.Missing',
+    Nested: 'api.Box[shared.T]',
+  };
+  const header = (pkg) => `package checks\nimport ("${module}/${pkg}"; api "${missing}")\n`;
+  const implementation = (name, pkg) =>
+    header(pkg) +
+    `type ${name} struct{}\n` +
+    Object.entries(signatures)
+      .map(([method, params]) => `func (${name}) ${method}(${params}) {}\n`)
+      .join('');
+  const dir = makeTempProject({
+    'go.mod': `module ${module}\ngo 1.21\n`,
+    'a/t.go': 'package shared\ntype T struct{}\n',
+    'b/t.go': 'package shared\ntype T struct{}\n',
+    'bridge/t.go': `package shared\nimport a "${module}/a"\ntype T = a.T\n`,
+    'checks/spec.go':
+      header('a') +
+      Object.entries(signatures)
+        .map(([name, params]) => `type ${name} interface{ ${name}(${params}) }\n`)
+        .join(''),
+    'checks/same.go': implementation('Same', 'a'),
+    'checks/distinct.go': implementation('Distinct', 'b'),
+    'checks/alias.go': implementation('Alias', 'bridge'),
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const report = runGoOracle(dir);
+  assert.ok(report.diagnostics.some((d) => d.code === 'go-list' && d.message.includes(missing)));
+  const declarations = new Map(report.declarations.map((d) => [d.id, d]));
+  const methods = Object.keys(signatures);
+  const accepted = ['Alias', 'Same'].flatMap((owner) => methods.map((name) => [owner, name]));
+  const expected = sortedImplementationPairKeys(accepted);
+  const edges = report.heritage.filter((e) => e.kind === 'IMPLEMENTS');
+  assert.deepEqual(
+    sortedImplementationPairKeys(
+      edges.map((e) => [declarations.get(e.from).name, declarations.get(e.to).name]),
+    ),
+    expected,
+  );
+  const methodPairs = report.methodImpls.map((e) => {
+    const from = declarations.get(e.from);
+    const to = declarations.get(e.to);
+    assert.equal(from.ownerId, e.structId);
+    assert.equal(to.ownerId, e.interfaceId);
+    assert.equal(from.name, to.name);
+    return [from.ownerName, to.ownerName];
+  });
+  assert.deepEqual(sortedImplementationPairKeys(methodPairs), expected);
+
+  writeSources(dir, {
+    'go.mod': `module ${module}\ngo 1.21\nrequire ${missing} v0.0.0\nreplace ${missing} => ./dep\n`,
+    'dep/go.mod': `module ${missing}\ngo 1.21\n`,
+    'dep/api.go': 'package api\ntype Missing struct{}\ntype Box[T any] struct{ V T }\n',
+    'checks/proof.go': 'package checks\n' + goInterfaceAssignments(accepted),
+  });
+  const positive = goCommand(dir, 'build', './checks');
+  assert.equal(positive.status, 0, positive.stderr);
+  writeSources(dir, {
+    'checks/reject.go':
+      'package checks\n' + goInterfaceAssignments(methods.map((name) => ['Distinct', name])),
+  });
+  const negative = goCommand(dir, 'build', './checks');
+  assert.equal(negative.status, 1, negative.stderr);
+  for (const name of methods) {
+    assert.ok(negative.stderr.includes(`wrong type for method ${name}`), negative.stderr);
+  }
+});
+
 test('distinguishes array lengths and nested anonymous structs/interfaces with invalid external types', (t) => {
   const dir = makeTempProject({
     'go.mod': 'module example.com/extnested\n\ngo 1.21\n',
