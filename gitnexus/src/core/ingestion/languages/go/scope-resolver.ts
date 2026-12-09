@@ -1,5 +1,6 @@
 import type { ParsedFile } from 'gitnexus-shared';
 import { SupportedLanguages } from 'gitnexus-shared';
+import { refineGoImportedReferences } from './imported-references.js';
 import { buildGoMro, resolveGoMember } from './selector.js';
 import { populateGoOwners, populateGoWorkspaceOwners } from './method-owners.js';
 import type { ScopeResolver } from '../../scope-resolution/contract/scope-resolver.js';
@@ -43,6 +44,7 @@ export const goScopeResolver: ScopeResolver = {
     resolveGoImportTarget(targetRaw, fromFile, allFilePaths, resolutionConfig),
 
   resolveImportBinding: resolveGoImportBinding,
+  refineImportedReferences: refineGoImportedReferences,
 
   expandsWildcardTo: (targetModuleScope, parsedFiles) =>
     expandGoWildcardNames(targetModuleScope, parsedFiles),
@@ -95,6 +97,8 @@ export const goScopeResolver: ScopeResolver = {
   resolveReceiverMember: resolveGoMember,
   receiverCallSite: goReceiverCallSite,
   receiverMemberLookupCoversAllCalls: true,
+  // A method expression on a defined type takes an explicit receiver argument.
+  isBareClassReceiverCandidate: ({ candidate }) => candidate.type !== 'Class',
 
   populateOwners: (parsed: ParsedFile) => populateGoOwners(parsed),
   populateWorkspaceOwners: (parsedFiles, ctx) => populateGoWorkspaceOwners(parsedFiles, ctx),

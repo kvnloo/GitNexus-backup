@@ -913,6 +913,14 @@ export interface ScopeResolver {
     },
   ) => void;
 
+  /** Refine ambiguous expressions once their imported declarations are known.
+   * Return replacements for the current resolution run; extraction snapshots stay reusable. */
+  readonly refineImportedReferences?: (
+    files: readonly ParsedFile[],
+    scopes: ScopeResolutionIndexes,
+    fileContents: ReadonlyMap<string, string>,
+  ) => ReadonlyMap<ReferenceSite, ReferenceSite>;
+
   /** Bind selected type references after workspace scopes and imports are finalized.
    * Other sites continue through the ordinary type registry. */
   readonly bindTypeReferences?: (

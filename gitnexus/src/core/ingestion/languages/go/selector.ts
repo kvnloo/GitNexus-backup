@@ -221,13 +221,16 @@ export const resolveGoMember: NonNullable<ScopeResolver['resolveReceiverMember']
     def &&
     'goReceiverKind' in def &&
     def.goReceiverKind === 'pointer' &&
-    mapElementLacksAddress(site, scopes) &&
+    (site.explicitReceiver?.addressable === false || mapElementLacksAddress(site, scopes)) &&
     (def.ownerId === owner.nodeId || goValueMethodSetContains(scopes, owner, def) === false)
   ) {
     return {
       kind: 'inapplicable',
       candidateIds: [def.nodeId],
-      detail: 'map element is not addressable',
+      detail:
+        site.explicitReceiver?.addressable === false
+          ? 'receiver is not addressable'
+          : 'map element is not addressable',
     };
   }
   return undefined;

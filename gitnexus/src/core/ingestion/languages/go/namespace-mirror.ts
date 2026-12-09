@@ -6,8 +6,11 @@ import { isNamespaceNameShadowed } from '../../scope-resolution/scope/walkers.js
 import { followedStep } from '../../utils/type-ref-chain.js';
 import { isExportedGoName } from './name-fallback-visibility.js';
 import { recordGoFieldScopes } from './selector.js';
+import { goDerivedConstant } from './constant-bindings.js';
+import { goNamespaceFilesAreUnique } from './declaration-packages.js';
+import { findGoPackageDeclaration } from './type-conversions.js';
 
-function namespaceTargets(
+export function namespaceTargets(
   module: Scope,
   indexes: ScopeResolutionIndexes,
 ): Map<string, Set<string>> {
@@ -21,22 +24,28 @@ function namespaceTargets(
   return targets;
 }
 
-function packageVariableType(
+function declaredPackageValue(
   member: string,
   files: ReadonlySet<string>,
   modules: WorkspaceResolutionIndex['moduleScopeByFile'],
+  indexes: ScopeResolutionIndexes,
 ): TypeRef | undefined {
-  let selected: TypeRef | undefined;
-  for (const file of files) {
-    const module = modules.get(file);
-    const local = module?.bindings.get(member);
-    if (!local?.some((binding) => binding.origin === 'local' && binding.def.type === 'Variable'))
-      continue;
-    const variable = module?.typeBindings.get(member);
-    if (selected !== undefined || variable === undefined) return undefined;
-    selected = variable;
+  if (!goNamespaceFilesAreUnique(indexes, files)) return undefined;
+  const def = findGoPackageDeclaration(member, files, modules);
+  if (def?.type !== 'Variable' && def?.type !== 'Const') return undefined;
+  const derived = def.type === 'Const' ? goDerivedConstant(indexes, def) : undefined;
+  if (derived) return derived.type;
+  const module = modules.get(def.filePath);
+  const type = module?.typeBindings.get(member);
+  if (!type) return undefined;
+  // A mirrored import cannot supply the type of an untyped local constant.
+  if (
+    def.type === 'Const' &&
+    (type.source !== 'annotation' || type.declaredAtScope !== module?.id)
+  ) {
+    return undefined;
   }
-  return selected;
+  return type;
 }
 
 /** Resolve a value selector at the declaration of its alias, before another
@@ -54,10 +63,10 @@ function bindPackageVariableAliases(
     const files = targets.get(qualifier);
     if (!files || isNamespaceNameShadowed(qualifier, scope.id, indexes, false, ref.lookupPosition))
       continue;
-    const variable = packageVariableType(member, files, modules);
+    const value = declaredPackageValue(member, files, modules, indexes);
     const bindings = scope.typeBindings as Map<string, TypeRef>;
-    if (variable !== undefined) {
-      bindings.set(name, followedStep(ref, variable));
+    if (value !== undefined) {
+      bindings.set(name, followedStep(ref, value));
     } else {
       // A function value has no methods, and a bare type is not an expression.
       // Neither can give the alias the type of a constructed or returned value.

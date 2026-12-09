@@ -8,8 +8,10 @@ import {
 import { getGoParser, getGoScopeQuery } from './query.js';
 import { recordGoCacheHit, recordGoCacheMiss } from './cache-stats.js';
 import { computeGoCallArity, computeGoDeclarationArity } from './arity-metadata.js';
+import { recordGoConstantCaptures } from './constant-captures.js';
 import { splitGoImportStatement } from './import-decomposer.js';
 import { synthesizeGoReceiverBinding } from './receiver-binding.js';
+import { addGoTypeNameClaims } from './local-type-claims.js';
 import { synthesizeGoTypeBindings, extractSimpleTypeNameText } from './type-binding.js';
 import { getTreeSitterBufferSize } from '../../constants.js';
 import { parseSourceSafe } from '../../../tree-sitter/safe-parse.js';
@@ -153,6 +155,8 @@ export function emitGoScopeCaptures(
       }
     }
 
+    addGoTypeNameClaims(grouped, nodeMap['@scope.module'] ?? nodeMap['@scope.block']);
+
     if (grouped['@scope.function'] !== undefined) {
       // @scope.function captures function_declaration | method_declaration |
       // func_literal. The original looked for a function_declaration or
@@ -280,6 +284,7 @@ export function emitGoScopeCaptures(
   }
 
   // Layer on type-binding synthesis (new/make/qualified composite literal)
+  recordGoConstantCaptures(_filePath, tree.rootNode);
   const synthesized = synthesizeGoTypeBindings(tree.rootNode);
   out.push(...synthesized);
 

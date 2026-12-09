@@ -1092,7 +1092,7 @@ func (w *workspace) indexTypeSpec(
 	seenID map[string]bool,
 ) {
 	if ts.Name == nil || ts.Assign.IsValid() {
-		// Type alias `type X = Y` is not emitted as Struct/Interface in GitNexus Go
+		// A type alias introduces another spelling for its target.
 		return
 	}
 	var kind string
@@ -1101,6 +1101,8 @@ func (w *workspace) indexTypeSpec(
 		kind = "Struct"
 	case *ast.InterfaceType:
 		kind = "Interface"
+	case *ast.Ident, *ast.SelectorExpr:
+		kind = "Class"
 	default:
 		return
 	}

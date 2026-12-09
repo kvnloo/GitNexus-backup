@@ -65,6 +65,7 @@
     "go-structural-interface-cross-package": 6,
     "go-structural-interface-dispatch": 7,
     "go-type-assertion": 2,
+    "go-typed-package-constants": 21,
     "go-undecided-satisfaction": 0,
     "go-utf16-calls": 4,
     "go-variadic-resolution": 1,

@@ -2299,6 +2299,13 @@ function emitReceiverBoundCallsInPass(
       // the end of the site loop, not here — a later case may still resolve
       // the site, and only a site that survives every case is a real drop.
       let compoundReceiverUnresolved = false;
+      const receiverTypeId = site.explicitReceiver.typeId;
+      if (receiverTypeId !== undefined) {
+        const owner = receiverTypeId === null ? undefined : scopes.defs.get(receiverTypeId);
+        if (owner) emitFoldedMember(owner, owner.qualifiedName);
+        handledSites.add(siteKey);
+        continue;
+      }
       // The punctuation test is a C-family heuristic and it is the reason
       // `repos[0].save()` is INVISIBLE in all 14 languages: a subscript receiver
       // contains neither `.` nor `(`, so this case never fired, the fold was

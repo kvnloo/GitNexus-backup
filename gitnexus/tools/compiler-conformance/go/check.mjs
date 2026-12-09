@@ -16,7 +16,7 @@ const CONFORMANCE_FIXTURES_DIR = path.join(REPO_PACKAGE_DIR, 'test/fixtures/comp
 const LANG_RESOLUTION_DIR = path.join(REPO_PACKAGE_DIR, 'test/fixtures/lang-resolution');
 const NATIVE_REPORTER = path.join(GO_DIR, '../java/native-reporter.mjs');
 
-const DECLARATION_KINDS = new Set(['Struct', 'Interface', 'Function', 'Method']);
+const DECLARATION_KINDS = new Set(['Class', 'Struct', 'Interface', 'Function', 'Method']);
 
 function normalizePath(filePath) {
   return String(filePath).replaceAll('\\', '/').replace(/^\.\//, '');
@@ -368,7 +368,7 @@ export function compareGoSnapshot(oracle, actual) {
     }
   };
 
-  // 1. Declarations (Struct, Interface, Function, Method) + isExported + HAS_METHOD owner
+  // 1. Declaration identity, export status and HAS_METHOD owner
   const expectedDecls = oracle.declarations.filter((d) => DECLARATION_KINDS.has(d.kind));
   const expectedDeclKeys = expectedDecls.map(
     (d) => `${d.id}|${d.kind}|${d.name}|exported=${d.isExported}|owner=${d.ownerId ?? ''}`,

@@ -287,6 +287,160 @@
       "category": "error"
     }
   ],
+  "go-typed-package-constants": [
+    {
+      "file": "rejected/builtin/decl.go",
+      "line": 8,
+      "column": 31,
+      "code": "typecheck",
+      "message": "cannot convert 1 (untyped int constant) to type T",
+      "category": "error"
+    },
+    {
+      "file": "rejected/conversions.go",
+      "line": 5,
+      "column": 38,
+      "code": "typecheck",
+      "message": "cannot convert \"x\" (untyped string constant) to type model.T",
+      "category": "error"
+    },
+    {
+      "file": "rejected/conversions.go",
+      "line": 6,
+      "column": 38,
+      "code": "typecheck",
+      "message": "cannot convert 1e40 (untyped float constant 10000000000000000000000000000000000000000) to type model.T",
+      "category": "error"
+    },
+    {
+      "file": "rejected/conversions.go",
+      "line": 7,
+      "column": 38,
+      "code": "typecheck",
+      "message": "missing argument in conversion to model.T",
+      "category": "error"
+    },
+    {
+      "file": "rejected/conversions.go",
+      "line": 8,
+      "column": 41,
+      "code": "typecheck",
+      "message": "too many arguments in conversion to model.T",
+      "category": "error"
+    },
+    {
+      "file": "rejected/conversions.go",
+      "line": 9,
+      "column": 49,
+      "code": "typecheck",
+      "message": "T(1).M undefined (type T has no field or method M)",
+      "category": "error"
+    },
+    {
+      "file": "rejected/conversions.go",
+      "line": 10,
+      "column": 41,
+      "code": "typecheck",
+      "message": "cannot call pointer method P on model.T",
+      "category": "error"
+    },
+    {
+      "file": "rejected/conversions.go",
+      "line": 12,
+      "column": 44,
+      "code": "typecheck",
+      "message": "not enough arguments in call to pkg.T.M\n\thave ()\n\twant (model.T)",
+      "category": "error"
+    },
+    {
+      "file": "rejected/conversions.go",
+      "line": 13,
+      "column": 44,
+      "code": "typecheck",
+      "message": "cannot use \"no\" (untyped string constant) as model.T value in argument to pkg.T.M",
+      "category": "error"
+    },
+    {
+      "file": "rejected/conversions.go",
+      "line": 24,
+      "column": 12,
+      "code": "typecheck",
+      "message": "T(1).M undefined (type T has no field or method M)",
+      "category": "error"
+    },
+    {
+      "file": "rejected/conversions.go",
+      "line": 29,
+      "column": 55,
+      "code": "typecheck",
+      "message": "pkg.C.M undefined (type int has no field or method M)",
+      "category": "error"
+    },
+    {
+      "file": "rejected/conversions.go",
+      "line": 33,
+      "column": 10,
+      "code": "typecheck",
+      "message": "cannot convert 1 (untyped int constant) to type T",
+      "category": "error"
+    },
+    {
+      "file": "rejected/untyped.go",
+      "line": 10,
+      "column": 10,
+      "code": "typecheck",
+      "message": "c.M undefined (type int has no field or method M)",
+      "category": "error"
+    },
+    {
+      "file": "rejected/untyped.go",
+      "line": 15,
+      "column": 10,
+      "code": "typecheck",
+      "message": "c.M undefined (type int has no field or method M)",
+      "category": "error"
+    },
+    {
+      "file": "rejected/untyped.go",
+      "line": 18,
+      "column": 34,
+      "code": "typecheck",
+      "message": "cannot call pointer method P on model.T",
+      "category": "error"
+    },
+    {
+      "file": "rejected/untyped.go",
+      "line": 22,
+      "column": 42,
+      "code": "typecheck",
+      "message": "pkg.C undefined (type Empty has no field or method C)",
+      "category": "error"
+    },
+    {
+      "file": "rejected/untyped.go",
+      "line": 26,
+      "column": 10,
+      "code": "typecheck",
+      "message": "c.M undefined (type int has no field or method M)",
+      "category": "error"
+    },
+    {
+      "file": "rejected/untyped.go",
+      "line": 29,
+      "column": 54,
+      "code": "typecheck",
+      "message": "c.M undefined (type int has no field or method M)",
+      "category": "error"
+    },
+    {
+      "file": "rejected/untyped.go",
+      "line": 30,
+      "column": 55,
+      "code": "typecheck",
+      "message": "c.M undefined (type int has no field or method M)",
+      "category": "error"
+    }
+  ],
   "go-undecided-satisfaction": [
     {
       "file": "repo.go",
