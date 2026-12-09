@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { compareCodeUnits } from '../../compare.mjs';
 import { posix } from 'node:path';
 import { before, describe, it } from 'node:test';
-import { EdgeConfidence } from '../../../../dist/_shared/index.js';
+import { EdgeConfidence } from 'gitnexus-shared';
 import { analyzeFixture, edgeSet, type PipelineResult } from '../fixture.js';
 import { getRelationships } from '../../../../test/helpers/resolution-graph.js';
 
