@@ -38,3 +38,14 @@ func copyHidden(v Outer) {
 	copy := v.secret
 	copy.Who()
 }
+
+func mismatchedVar(v Left) {
+	var x, _ = v.Member
+	x.Who()
+}
+
+func mismatchedShort(v Left) {
+	x, spare := v.Member
+	x.Who()
+	_ = spare
+}

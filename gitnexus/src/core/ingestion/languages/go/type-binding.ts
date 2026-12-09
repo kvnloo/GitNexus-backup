@@ -31,6 +31,7 @@ export function synthesizeGoTypeBindings(rootNode: SyntaxNode): CaptureMatch[] {
     if (
       node.childForFieldName('type') === null &&
       value.namedChildCount === 1 &&
+      node.childrenForFieldName('name').length === 1 &&
       name.text !== '_'
     ) {
       const dotted = extractSelectorChainText(rhsExpr);
@@ -42,7 +43,6 @@ export function synthesizeGoTypeBindings(rootNode: SyntaxNode): CaptureMatch[] {
             dotted,
           ),
           '@type-binding.name': syntheticCapture('@type-binding.name', name, name.text),
-          '@type-binding.type': syntheticCapture('@type-binding.type', rhsExpr, dotted),
         });
       }
     }
@@ -97,7 +97,6 @@ export function synthesizeGoTypeBindings(rootNode: SyntaxNode): CaptureMatch[] {
               dotted,
             ),
             '@type-binding.name': syntheticCapture('@type-binding.name', lhsId, lhsId.text),
-            '@type-binding.type': syntheticCapture('@type-binding.type', rhsExpr, dotted),
           });
         }
       }

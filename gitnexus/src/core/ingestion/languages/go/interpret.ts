@@ -29,8 +29,14 @@ export function interpretGoImport(captures: CaptureMatch): ParsedImport | null {
 
 export function interpretGoTypeBinding(captures: CaptureMatch): ParsedTypeBinding | null {
   const name = captures['@type-binding.name']?.text;
+  if (name === undefined) return null;
+  const member = captures['@type-binding.member-access'];
+  if (member !== undefined) {
+    // The resolver follows this value path to the selected member's type.
+    return { boundName: name, rawTypeName: member.text, source: 'assignment-inferred' };
+  }
   const type = captures['@type-binding.type']?.text;
-  if (name === undefined || type === undefined) return null;
+  if (type === undefined) return null;
 
   let source: TypeRef['source'] | undefined;
   let normalize = normalizeGoTypeName;
@@ -57,10 +63,6 @@ export function interpretGoTypeBinding(captures: CaptureMatch): ParsedTypeBindin
   } else if (captures['@type-binding.return']) {
     source = 'return-annotation';
     normalize = normalizeGoReturnType;
-  } else if (captures['@type-binding.member-access']) {
-    // Resolve the complete receiver.field path when the binding is used.
-    source = 'assignment-inferred';
-    normalize = (value) => value.trim();
   } else if (captures['@type-binding.alias']) {
     source = 'assignment-inferred';
   } else if (!captures['@type-binding.assignment'] && captures['@type-binding.parameter']) {

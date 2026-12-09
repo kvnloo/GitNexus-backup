@@ -245,6 +245,22 @@
       "category": "error"
     },
     {
+      "file": "invalid.go",
+      "line": 43,
+      "column": 12,
+      "code": "typecheck",
+      "message": "assignment mismatch: 2 variables but 1 value",
+      "category": "error"
+    },
+    {
+      "file": "invalid.go",
+      "line": 48,
+      "column": 13,
+      "code": "typecheck",
+      "message": "assignment mismatch: 2 variables but 1 value",
+      "category": "error"
+    },
+    {
       "file": "lib/external_test.go",
       "line": 5,
       "column": 39,

@@ -140,6 +140,7 @@ function ownerOf(binding: TypeRef, scopes: ScopeResolutionIndexes): SymbolDefini
 
 function fieldPath(site: ReferenceSite, scopes: ScopeResolutionIndexes) {
   const chain = decodeReceiverChain(site.receiverChain);
+  if (chain?.truncated) return undefined;
   if (chain) {
     const fields: string[] = [];
     for (const step of chain.steps) {
@@ -189,7 +190,9 @@ function rejectedFieldReceiver(
 
 function mapElementLacksAddress(site: ReferenceSite, scopes: ScopeResolutionIndexes): boolean {
   const chain = decodeReceiverChain(site.receiverChain);
-  if (chain?.steps.length !== 1 || chain.steps[0]?.kind !== 'index') return false;
+  if (chain?.steps.length !== 1 || chain.truncated || chain.steps[0]?.kind !== 'index') {
+    return false;
+  }
   const ref = findReceiverTypeBinding(site.inScope, chain.baseReceiverName, scopes, {
     position: site.atRange,
   });
