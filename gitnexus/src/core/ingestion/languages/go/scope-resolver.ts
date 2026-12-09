@@ -1,6 +1,6 @@
 import type { ParsedFile } from 'gitnexus-shared';
 import { SupportedLanguages } from 'gitnexus-shared';
-import { buildMro, defaultLinearize } from '../../scope-resolution/passes/mro.js';
+import { buildGoMro, resolveGoMember } from './selector.js';
 import { populateGoOwners, populateGoWorkspaceOwners } from './method-owners.js';
 import type { ScopeResolver } from '../../scope-resolution/contract/scope-resolver.js';
 import { goProvider } from '../go.js';
@@ -13,6 +13,7 @@ import {
 } from './index.js';
 import { detectGoInterfaceImplementations } from './interface-impls.js';
 import { populateGoRangeBindings } from './range-binding.js';
+import { goReceiverCallSite } from './receiver-call.js';
 import { expandGoWildcardNames } from './expand-wildcards.js';
 import { goMapValueType, goQualifiedTypeLookupSpelling } from './interpret.js';
 import { goIsGlobalNameFallbackPlausible } from './name-fallback-visibility.js';
@@ -90,8 +91,10 @@ export const goScopeResolver: ScopeResolver = {
     return undefined;
   },
 
-  buildMro: (graph, parsedFiles, nodeLookup) =>
-    buildMro(graph, parsedFiles, nodeLookup, defaultLinearize),
+  buildMro: buildGoMro,
+  resolveReceiverMember: resolveGoMember,
+  receiverCallSite: goReceiverCallSite,
+  receiverMemberLookupCoversAllCalls: true,
 
   populateOwners: (parsed: ParsedFile) => populateGoOwners(parsed),
   populateWorkspaceOwners: (parsedFiles, ctx) => populateGoWorkspaceOwners(parsedFiles, ctx),
@@ -99,6 +102,8 @@ export const goScopeResolver: ScopeResolver = {
 
   isSuperReceiver: () => false,
 
+  // Methods are declared outside their type; a receiver-less call sees package functions.
+  freeCallsRequireInstanceOwnership: true,
   fieldFallbackOnMethodLookup: false,
   hoistTypeBindingsToModule: true,
   hoistedTypeBindingsRequireOwner: true,

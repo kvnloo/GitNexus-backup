@@ -1,4 +1,6 @@
 import type { CaptureMatch, ParsedImport, ParsedTypeBinding, TypeRef } from 'gitnexus-shared';
+import type { ScopeResolutionIndexes } from '../../model/scope-resolution-indexes.js';
+import { moduleScopeIdOf } from '../../scope-resolution/scope/walkers.js';
 
 export function interpretGoImport(captures: CaptureMatch): ParsedImport | null {
   const kind = captures['@import.kind']?.text;
@@ -30,68 +32,41 @@ export function interpretGoTypeBinding(captures: CaptureMatch): ParsedTypeBindin
   const type = captures['@type-binding.type']?.text;
   if (name === undefined || type === undefined) return null;
 
-  let source: TypeRef['source'] = 'annotation';
-  let normalizedType: string;
-  if (captures['@type-binding.self'] !== undefined) {
+  let source: TypeRef['source'] | undefined;
+  let normalize = normalizeGoTypeName;
+  if (captures['@type-binding.self']) {
+    // The receiver's pointer spelling determines its method set.
     source = 'self';
-    // Preserve pointer shape on receiver self-bindings (`*T` vs `T`).
-    // Method-owner enrichment consumes that raw shape to stamp `goReceiverKind`
-    // on each method. Since #2813 that stamp is metadata, NOT a filter:
-    // structural interface satisfaction counts pointer-receiver methods, because
-    // `*T`'s method set is what an interface-typed field actually holds. The
-    // preserved distinction is the hook a future value/pointer-aware model would
-    // read — do not reintroduce it as an exclusion.
-    normalizedType = type.trim();
-  } else if (captures['@type-binding.constructor'] !== undefined) {
+    normalize = (value) => value.trim();
+  } else if (captures['@type-binding.constructor'] || captures['@type-binding.call-return']) {
     source = 'constructor-inferred';
-    normalizedType = normalizeGoTypeName(type);
-  } else if (captures['@type-binding.call-return'] !== undefined) {
-    source = 'constructor-inferred';
-    normalizedType = normalizeGoTypeName(type);
-  } else if (captures['@type-binding.assertion'] !== undefined) {
+  } else if (captures['@type-binding.assertion']) {
     source = 'annotation';
-    normalizedType = normalizeGoTypeName(type);
-  } else if (captures['@type-binding.new'] !== undefined) {
+  } else if (captures['@type-binding.new']) {
     source = 'constructor-inferred';
-    normalizedType = normalizeGoTypeName(type);
-  } else if (captures['@type-binding.field'] !== undefined) {
-    source = 'assignment-inferred';
-    normalizedType = normalizeGoTypeName(type);
-  } else if (captures['@type-binding.range'] !== undefined) {
+  } else if (captures['@type-binding.field']) {
+    // A qualified field type names a package in the declaring file.
+    normalize = normalizeGoReturnType;
+  } else if (
+    captures['@type-binding.range'] ||
+    captures['@type-binding.index'] ||
+    captures['@type-binding.multi-assign'] ||
+    captures['@type-binding.make']
+  ) {
     source = 'constructor-inferred';
-    normalizedType = normalizeGoTypeName(type);
-  } else if (captures['@type-binding.index'] !== undefined) {
-    source = 'constructor-inferred';
-    normalizedType = normalizeGoTypeName(type);
-  } else if (captures['@type-binding.multi-assign'] !== undefined) {
-    source = 'constructor-inferred';
-    normalizedType = normalizeGoTypeName(type);
-  } else if (captures['@type-binding.make'] !== undefined) {
-    source = 'constructor-inferred';
-    normalizedType = normalizeGoTypeName(type);
-  } else if (captures['@type-binding.return'] !== undefined) {
-    // Preserve dotted names for cross-package return-type chains.
+  } else if (captures['@type-binding.return']) {
     source = 'return-annotation';
-    normalizedType = normalizeGoReturnType(type);
-  } else if (captures['@type-binding.member-access'] !== undefined) {
+    normalize = normalizeGoReturnType;
+  } else if (captures['@type-binding.member-access']) {
+    // Resolve the complete receiver.field path when the binding is used.
     source = 'assignment-inferred';
-    // Keep the dotted receiver.field chain (`user.Address`) intact so the
-    // compound-receiver resolver can walk each step rather than dropping the base.
-    normalizedType = type.trim();
-  } else if (captures['@type-binding.alias'] !== undefined) {
+    normalize = (value) => value.trim();
+  } else if (captures['@type-binding.alias']) {
     source = 'assignment-inferred';
-    normalizedType = normalizeGoTypeName(type);
-  } else if (captures['@type-binding.assignment'] !== undefined) {
-    source = 'assignment-inferred';
-    normalizedType = normalizeGoTypeName(type);
-  } else if (captures['@type-binding.parameter'] !== undefined) {
+  } else if (!captures['@type-binding.assignment'] && captures['@type-binding.parameter']) {
     source = 'parameter-annotation';
-    normalizedType = normalizeGoTypeName(type);
-  } else {
-    normalizedType = normalizeGoTypeName(type);
   }
-
-  return { boundName: name, rawTypeName: normalizedType, source };
+  return { boundName: name, rawTypeName: normalize(type), source: source ?? 'annotation' };
 }
 
 /** Shallow `map[K]V` spelling match — the key is anything up to the first `]`,
@@ -166,7 +141,16 @@ const GO_QUALIFIED_TYPE_NAME_RE = /^[\p{L}_][\p{L}\p{Nd}_]*\.[\p{L}_][\p{L}\p{Nd
  * map, channel and func wrappers while keeping it. A `rawName` that is already
  * qualified (a return type) needs nothing from here.
  */
-export function goQualifiedTypeLookupSpelling(typeRef: TypeRef): string | undefined {
+export function goQualifiedTypeLookupSpelling(typeRef: TypeRef, scopes?: ScopeResolutionIndexes) {
+  // Field names do not shadow the package qualifier in their own type.
+  if (
+    scopes &&
+    typeRef.source === 'annotation' &&
+    GO_QUALIFIED_TYPE_NAME_RE.test(typeRef.rawName)
+  ) {
+    const scope = moduleScopeIdOf(typeRef.declaredAtScope, scopes);
+    if (scope) return { spelling: typeRef.rawName, scope };
+  }
   const written = typeRef.declaredSpelling;
   // No `.` in the written type means no qualifier to recover; most bindings
   // take this exit before any wrapper stripping.

@@ -4,10 +4,11 @@ import { getGoParser } from './query.js';
 import { getTreeSitterBufferSize } from '../../constants.js';
 import { parseSourceSafe, ParseTimeoutError } from '../../../tree-sitter/safe-parse.js';
 import { logger } from '../../../logger.js';
+import { recordGoReceiverCalls } from './receiver-call.js';
 
 export function populateGoRangeBindings(
   parsedFiles: readonly ParsedFile[],
-  _indexes: ScopeResolutionIndexes,
+  indexes: ScopeResolutionIndexes,
   ctx: {
     readonly fileContents: ReadonlyMap<string, string>;
     readonly treeCache?: { get(filePath: string): unknown };
@@ -44,6 +45,12 @@ export function populateGoRangeBindings(
     const moduleScope = parsed.scopes.find((s) => s.kind === 'Module');
     if (moduleScope === undefined) continue;
 
+    const imports = indexes.imports?.edgesAt(moduleScope.id) ?? [];
+    recordGoReceiverCalls(
+      parsed,
+      tree.rootNode,
+      new Set(imports.filter((edge) => edge.kind === 'namespace').map((edge) => edge.localName)),
+    );
     const scopeMap = new Map(parsed.scopes.map((s) => [s.id, s]));
 
     for (const rangeNode of tree.rootNode.descendantsOfType('for_statement')) {
@@ -111,7 +118,7 @@ export function populateGoRangeBindings(
 }
 
 function extractElementType(binding: TypeRef): string | null {
-  const raw = binding.rawName;
+  const raw = binding.declaredSpelling ?? binding.rawName;
   const mapMatch = raw.match(/^map\[[^\]]+\]\s*(.+)$/);
   if (mapMatch) return mapMatch[1].trim();
   if (raw.startsWith('[]')) return raw.slice(2).trim();

@@ -7,16 +7,22 @@ import { fileURLToPath } from 'node:url';
 
 const GO_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ORACLE_DIR = path.join(GO_DIR, 'oracle');
-const ORACLE_MAIN = path.join(ORACLE_DIR, 'main.go');
+const ORACLE_SOURCES = ['go.mod', 'main.go', 'module-packages.go'];
 
 let cachedBinaryPath = null;
 
 function resolveGoBinary() {
-  return process.env.GO && process.env.GO.trim().length > 0 ? process.env.GO.trim() : 'go';
+  return process.env.GO?.trim() || 'go';
 }
 
 function goEnv() {
-  const env = { ...process.env };
+  const env = {
+    ...process.env,
+    GOPROXY: 'off',
+    GONOPROXY: 'none',
+    GOSUMDB: 'off',
+    GOTOOLCHAIN: 'local',
+  };
   if (!env.GOCACHE) {
     env.GOCACHE = path.join(os.tmpdir(), 'gitnexus-go-build-cache');
   }
@@ -42,12 +48,10 @@ export function ensureGoOracleBinary() {
   }
 
   const versionTag = (probe.stdout || 'unknown').trim().replace(/[^a-zA-Z0-9._-]+/g, '_');
-  const srcHash = createHash('sha256')
-    .update(readFileSync(ORACLE_MAIN))
-    .update('\0')
-    .update(readFileSync(path.join(ORACLE_DIR, 'go.mod')))
-    .digest('hex')
-    .slice(0, 16);
+  const hash = createHash('sha256');
+  for (const name of ORACLE_SOURCES)
+    hash.update(readFileSync(path.join(ORACLE_DIR, name))).update('\0');
+  const srcHash = hash.digest('hex').slice(0, 16);
   const ext = process.platform === 'win32' ? '.exe' : '';
   const cacheDir = path.join(os.tmpdir(), 'gitnexus-go-conformance');
   mkdirSync(cacheDir, { recursive: true });

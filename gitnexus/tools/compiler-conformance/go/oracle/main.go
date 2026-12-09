@@ -15,7 +15,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -101,6 +103,8 @@ type ImportEdge struct {
 	From  string `json:"from"` // importing file (relative)
 	To    string `json:"to"`   // target file (relative)
 	Blank bool   `json:"blank,omitempty"`
+	Start string `json:"start"`
+	End   string `json:"end"`
 }
 
 type Report struct {
@@ -120,6 +124,7 @@ type Report struct {
 type ModuleInfo struct {
 	Dir        string `json:"dir"`
 	ModulePath string `json:"modulePath"`
+	GoVersion  string `json:"goVersion"`
 }
 
 type WorkFile struct {
@@ -138,34 +143,37 @@ type pkgFiles struct {
 }
 
 type pkgUnit struct {
-	id         string
-	importPath string
-	dirRel     string
-	moduleDir  string
-	isTest     bool
-	isXTest    bool
-	files      []string
-	astFiles   []*ast.File
-	pkg        *types.Package
-	info       *types.Info
-	checking   bool
-	checked    bool
+	id           string
+	importPath   string
+	dirRel       string
+	moduleDir    string
+	isTest       bool
+	isXTest      bool
+	files        []string
+	astFiles     []*ast.File
+	pkg          *types.Package
+	info         *types.Info
+	checking     bool
+	checked      bool
+	typeErrors   []token.Pos
+	importErrors map[string]string
 }
 
 type workspace struct {
-	root        string
-	fset        *token.FileSet
-	fileBytes   map[string][]byte // abs/slash normalized -> bytes
-	fileRel     map[string]string // token.File name -> fixture-relative slash path
-	modules     []ModuleInfo      // sorted longest dir first
-	workFiles   []WorkFile        // sorted longest dir first
-	byImport    map[string][]*pkgUnit
-	byDir       map[string]*pkgFiles
-	allUnits    []*pkgUnit
-	stdlibImp   types.Importer
-	stdlibCache map[string]*types.Package
-	diagnostics []Diagnostic
-	diagSeen    map[string]bool
+	root         string
+	fset         *token.FileSet
+	fileBytes    map[string][]byte // abs/slash normalized -> bytes
+	fileRel      map[string]string // token.File name -> fixture-relative slash path
+	modules      []ModuleInfo      // sorted longest dir first
+	workFiles    []WorkFile        // sorted longest dir first
+	byImport     map[string][]*pkgUnit
+	byDir        map[string]*pkgFiles
+	allUnits     []*pkgUnit
+	stdlibImp    types.Importer
+	stdlibCache  map[string]*types.Package
+	packageLists map[string]*packageListing
+	diagnostics  []Diagnostic
+	diagSeen     map[string]bool
 
 	declByPos    map[token.Pos]*Declaration
 	declByObjLoc map[string]*Declaration
@@ -227,6 +235,26 @@ func parseGoMod(content string) string {
 		}
 	}
 	return ""
+}
+
+func modLanguageVersion(content string) string {
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Fields(stripGoComment(line))
+		if len(fields) == 2 && fields[0] == "go" {
+			return "go" + fields[1]
+		}
+	}
+	// cmd/go assumes go 1.16 for a go.mod without a go directive.
+	return "go1.16"
+}
+
+func (w *workspace) languageVersion(modDir string) string {
+	for _, mod := range w.modules {
+		if mod.Dir == modDir {
+			return mod.GoVersion
+		}
+	}
+	return "" // GOPATH source uses this toolchain's default language version.
 }
 
 func unquoteToken(s string) string {
@@ -302,7 +330,8 @@ func (w *workspace) utf16Loc(pos token.Pos) (fileRel string, line int, colUTF16 
 	if rel == "" {
 		rel = normSlash(tf.Name())
 	}
-	p := tf.Position(pos)
+	// The graph stores physical source ranges even when //line adjusts compiler diagnostics.
+	p := tf.PositionFor(pos, false)
 	line = p.Line
 	content, ok := w.fileBytes[tf.Name()]
 	if !ok {
@@ -369,26 +398,11 @@ func (w *workspace) activeWorkFile(dirRel string) *WorkFile {
 }
 
 func (w *workspace) canImportUnit(importerModDir, importerDirRel string, target *pkgUnit) bool {
-	if importerModDir == "" && target.moduleDir == "" {
-		// GOPATH mode can import other GOPATH subdirs
-		return true
+	if wf := w.activeWorkFile(importerDirRel); wf != nil {
+		// addGoWorkUseToken normalizes `use .` to the empty root directory.
+		return wf.Use[importerModDir] && wf.Use[target.moduleDir]
 	}
-	if importerModDir == target.moduleDir && importerModDir != "" {
-		return true
-	}
-	wf := w.activeWorkFile(importerDirRel)
-	if wf != nil {
-		targetKey := target.moduleDir
-		importerKey := importerModDir
-		if importerModDir == "" {
-			importerKey = "."
-		}
-		_ = importerKey
-		if wf.Use[targetKey] && (importerModDir == "" || wf.Use[importerModDir]) {
-			return true
-		}
-	}
-	return false
+	return importerModDir == target.moduleDir
 }
 
 func isStdlibPath(importPath string) bool {
@@ -486,9 +500,6 @@ func (w *workspace) importStdlibPackage(importPath string) (*types.Package, erro
 	if cached, ok := w.stdlibCache[importPath]; ok {
 		return cached, nil
 	}
-	if !isStdlibPath(importPath) {
-		return nil, fmt.Errorf("could not import %s (external package not available offline)", importPath)
-	}
 	pkg, err := w.stdlibImp.Import(importPath)
 	if err == nil {
 		w.stdlibCache[importPath] = pkg
@@ -514,14 +525,42 @@ func (w *workspace) newUnitImporter(u *pkgUnit) types.Importer {
 		if pkg, handled, err := w.importLocalUnit(u, importPath); handled {
 			return pkg, err
 		}
-		return w.importStdlibPackage(importPath)
+		if w.languageVersion(u.moduleDir) == "" && isStdlibPath(importPath) {
+			return w.importStdlibPackage(importPath)
+		}
+		pkg, err := w.importExternal(u, importPath)
+		if err != nil {
+			u.importErrors[importPath] = err.Error()
+		}
+		return pkg, err
 	})
+}
+
+func (w *workspace) recordImportError(u *pkgUnit, te types.Error) bool {
+	if !strings.HasPrefix(te.Msg, "could not import ") {
+		return false
+	}
+	for _, file := range u.astFiles {
+		for _, spec := range file.Imports {
+			msg, failed := u.importErrors[unquoteToken(spec.Path.Value)]
+			if failed && spec.Pos() <= te.Pos && te.Pos < spec.End() {
+				f, line, col := w.utf16Loc(spec.Pos())
+				w.addDiagnostic(f, line, col, "go-list", msg, "error")
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (w *workspace) recordTypeError(u *pkgUnit, err error) {
 	te, ok := err.(types.Error)
 	if !ok {
 		w.addDiagnostic(u.dirRel, 1, 0, "typecheck", err.Error(), "error")
+		return
+	}
+	u.typeErrors = append(u.typeErrors, te.Pos)
+	if w.recordImportError(u, te) {
 		return
 	}
 	f, l, c := w.utf16Loc(te.Pos)
@@ -547,6 +586,7 @@ func (w *workspace) checkUnit(u *pkgUnit) (*types.Package, error) {
 		return nil, err
 	}
 	u.astFiles = parsed
+	u.importErrors = map[string]string{}
 	u.info = &types.Info{
 		Types:      make(map[ast.Expr]types.TypeAndValue),
 		Defs:       make(map[*ast.Ident]types.Object),
@@ -561,10 +601,12 @@ func (w *workspace) checkUnit(u *pkgUnit) (*types.Package, error) {
 		pkgPath = u.importPath + "_test"
 	}
 	conf := types.Config{
-		Importer: w.newUnitImporter(u),
-		Error:    func(err error) { w.recordTypeError(u, err) },
+		GoVersion: w.languageVersion(u.moduleDir),
+		Importer:  w.newUnitImporter(u),
+		Error:     func(err error) { w.recordTypeError(u, err) },
 	}
 	pkg, _ := conf.Check(pkgPath, w.fset, parsed, u.info)
+	slices.Sort(u.typeErrors)
 	u.pkg = pkg
 	u.checked = true
 	return pkg, nil
@@ -651,6 +693,7 @@ func newWorkspace(absRoot string) *workspace {
 		byDir:        map[string]*pkgFiles{},
 		stdlibImp:    importer.Default(),
 		stdlibCache:  map[string]*types.Package{},
+		packageLists: map[string]*packageListing{},
 		diagSeen:     map[string]bool{},
 		declByPos:    map[token.Pos]*Declaration{},
 		declByObjLoc: map[string]*Declaration{},
@@ -691,7 +734,7 @@ func (w *workspace) recordWorkspaceFile(
 	case name == "go.mod":
 		if data, err := os.ReadFile(p); err == nil {
 			if modPath := parseGoMod(string(data)); modPath != "" {
-				*goMods = append(*goMods, ModuleInfo{Dir: dirRel, ModulePath: modPath})
+				*goMods = append(*goMods, ModuleInfo{Dir: dirRel, ModulePath: modPath, GoVersion: modLanguageVersion(string(data))})
 			}
 		}
 	case name == "go.work":
@@ -1331,13 +1374,13 @@ func (rb *reportBuilder) addEdge(from, to, kind string) {
 	rb.edges = append(rb.edges, Edge{From: from, To: to, Kind: kind})
 }
 
-func (rb *reportBuilder) addImport(fromFile, toFile string, blank bool) {
-	k := fmt.Sprintf("%s->%s|%v", fromFile, toFile, blank)
+func (rb *reportBuilder) addImport(edge ImportEdge) {
+	k := fmt.Sprintf("%s->%s|%v", edge.From, edge.To, edge.Blank)
 	if rb.importSeen[k] {
 		return
 	}
 	rb.importSeen[k] = true
-	rb.imports = append(rb.imports, ImportEdge{From: fromFile, To: toFile, Blank: blank})
+	rb.imports = append(rb.imports, edge)
 }
 
 func (rb *reportBuilder) addAccess(a AccessEdge) {
@@ -1489,22 +1532,47 @@ func (rb *reportBuilder) checkStructIfacePair(
 	rb.recordInterfaceMethodImpls(sr, ir, mset)
 }
 
+// A generic interface declaration has a method set for each instantiation.
+// Compare only instances actually seen by go/types and report their declaration
+// origins, the identity shared by source consumers of the report.
+func (w *workspace) observedInterfaces() []*ifaceRecord {
+	records := slices.Clone(w.ifaceDecls)
+	seen := map[*types.Named]bool{}
+	for _, u := range w.allUnits {
+		for _, instance := range u.info.Instances {
+			named, ok := types.Unalias(instance.Type).(*types.Named)
+			if !ok || seen[named] || named.TypeArgs().Len() == 0 {
+				continue
+			}
+			seen[named] = true
+			iface, ok := named.Underlying().(*types.Interface)
+			origin := w.lookupDecl(named.Origin().Obj().Pos())
+			if ok && origin != nil {
+				records = append(records, &ifaceRecord{decl: origin, named: named, ifaceType: iface})
+			}
+		}
+	}
+	return records
+}
+
 func (rb *reportBuilder) collectStructuralImplements() {
+	interfaces := rb.w.observedInterfaces()
 	for _, sr := range rb.w.structDecls {
 		valType := types.Type(sr.named)
 		ptrType := types.NewPointer(sr.named)
 		valMset := types.NewMethodSet(valType)
 		ptrMset := types.NewMethodSet(ptrType)
-		for _, ir := range rb.w.ifaceDecls {
+		for _, ir := range interfaces {
 			rb.checkStructIfacePair(sr, ir, valType, ptrType, valMset, ptrMset)
 		}
 	}
 }
 
-func (rb *reportBuilder) collectImportCandidateFiles(cand *pkgUnit, fileRel string, isBlank bool) {
+func (rb *reportBuilder) collectImportCandidateFiles(cand *pkgUnit, edge ImportEdge) {
 	for _, targetAbs := range cand.files {
 		if tr, ok := rb.w.fileRel[targetAbs]; ok {
-			rb.addImport(fileRel, tr, isBlank)
+			edge.To = tr
+			rb.addImport(edge)
 		}
 	}
 }
@@ -1514,12 +1582,14 @@ func (rb *reportBuilder) collectFileImportSpec(u *pkgUnit, imp *ast.ImportSpec, 
 		return
 	}
 	impPath := unquoteToken(imp.Path.Value)
-	isBlank := imp.Name != nil && imp.Name.Name == "_"
+	_, sl, sc := rb.w.utf16Loc(imp.Pos())
+	_, el, ec := rb.w.utf16Loc(imp.End())
+	edge := ImportEdge{From: fileRel, Blank: imp.Name != nil && imp.Name.Name == "_", Start: fmt.Sprintf("%d:%d", sl, sc), End: fmt.Sprintf("%d:%d", el, ec)}
 	for _, cand := range rb.w.byImport[impPath] {
 		if cand.isTest || cand.isXTest || !rb.w.canImportUnit(u.moduleDir, u.dirRel, cand) {
 			continue
 		}
-		rb.collectImportCandidateFiles(cand, fileRel, isBlank)
+		rb.collectImportCandidateFiles(cand, edge)
 	}
 }
 
@@ -1583,6 +1653,12 @@ func (aw *unitASTWalker) walkIncDecStmt(n *ast.IncDecStmt) {
 }
 
 func (aw *unitASTWalker) recordSiteAndEdge(n ast.Node, targetDecl *Declaration, kind string) {
+	// go/types retains recovery objects for invalid selectors, including an
+	// apparently valid outer call on a receiver the compiler rejected.
+	i, _ := slices.BinarySearch(aw.u.typeErrors, n.Pos())
+	if i < len(aw.u.typeErrors) && aw.u.typeErrors[i] < n.End() {
+		return
+	}
 	caller := aw.currentCaller()
 	sf, sl, sc := aw.rb.w.utf16Loc(n.Pos())
 	_, el, ec := aw.rb.w.utf16Loc(n.End())
@@ -1602,9 +1678,13 @@ func (aw *unitASTWalker) recordSiteAndEdge(n ast.Node, targetDecl *Declaration, 
 }
 
 func (aw *unitASTWalker) walkCallExpr(n *ast.CallExpr) {
-	if targetObj := resolveCallTarget(aw.u.info, n); targetObj != nil {
-		if targetDecl := aw.rb.w.lookupDecl(targetObj.Origin().Pos()); targetDecl != nil {
-			aw.recordSiteAndEdge(n, targetDecl, "call")
+	if target := resolveCallTarget(aw.u.info, n); target != nil {
+		if decl := aw.rb.w.lookupDecl(target.Origin().Pos()); decl != nil {
+			aw.recordSiteAndEdge(n, decl, "call")
+		}
+	} else if field := calledFunctionField(aw.u.info, n); field != nil {
+		if decl := aw.rb.w.lookupDecl(field.Origin().Pos()); decl != nil {
+			aw.recordSiteAndEdge(n, decl, "field-call")
 		}
 	}
 	aw.walk(n.Fun)
@@ -1838,6 +1918,24 @@ func unwrapCallFun(expr ast.Expr) ast.Expr {
 	return fun
 }
 
+// A selector may call the current value of a function-typed field. The
+// compiler selects that field declaration, without choosing its runtime body.
+func calledFunctionField(info *types.Info, call *ast.CallExpr) *types.Var {
+	selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	selection := info.Selections[selector]
+	if selection == nil || selection.Kind() != types.FieldVal {
+		return nil
+	}
+	if _, callable := selection.Type().Underlying().(*types.Signature); !callable {
+		return nil
+	}
+	field, _ := selection.Obj().(*types.Var)
+	return field
+}
+
 func resolveSelectorCall(info *types.Info, selExpr *ast.SelectorExpr) *types.Func {
 	if sel, ok := info.Selections[selExpr]; ok {
 		if fn, isFn := sel.Obj().(*types.Func); isFn {
@@ -1969,29 +2067,6 @@ func typeContainsInvalidSeen(t types.Type, seen map[types.Type]bool) bool {
 	return false
 }
 
-func goImportLocalQualifier(rawPath string) string {
-	trimmed := strings.Trim(rawPath, "/")
-	parts := strings.Split(trimmed, "/")
-	last := parts[len(parts)-1]
-	if len(parts) >= 2 && len(last) >= 2 && last[0] == 'v' {
-		allDigits := true
-		for i := 1; i < len(last); i++ {
-			if last[i] < '0' || last[i] > '9' {
-				allDigits = false
-				break
-			}
-		}
-		if allDigits {
-			last = parts[len(parts)-2]
-		}
-	}
-	if dot := strings.LastIndexByte(last, '.'); dot > 0 && len(last) > dot+2 && last[dot+1] == 'v' {
-		// e.g. gopkg.in/yaml.v3 -> yaml
-		last = last[:dot]
-	}
-	return last
-}
-
 func canonicalArrayLength(info *types.Info, lenExpr ast.Expr) (string, bool) {
 	if lenExpr == nil {
 		return "", true
@@ -2057,6 +2132,55 @@ func resolvedIdentTypeName(ctx invalidSigCtx, id *ast.Ident) (string, bool) {
 	return canonicalTypeNameObj(obj)
 }
 
+func (w *workspace) canonicalMembers(ctx invalidSigCtx, fields *ast.FieldList, isInterface bool) (string, bool) {
+	var members []string
+	for _, f := range fields.List {
+		fieldType, ok := w.canonicalTypeExpr(ctx, f.Type)
+		if !ok {
+			return "", false
+		}
+		tag := ""
+		if f.Tag != nil {
+			var err error
+			tag, err = strconv.Unquote(f.Tag.Value)
+			if err != nil {
+				return "", false
+			}
+		}
+		if len(f.Names) == 0 {
+			members = append(members, fmt.Sprintf("embed:%q:%q", fieldType, tag))
+		}
+		for _, name := range f.Names {
+			// types.Implements already checked field identity, including package
+			// identity for unexported names. Preserve each name and tag here.
+			members = append(members, fmt.Sprintf("%q:%q:%q", name.Name, fieldType, tag))
+		}
+	}
+	if isInterface {
+		sort.Strings(members) // interface method order is immaterial
+		return fmt.Sprintf("interface%q", members), true
+	}
+	return fmt.Sprintf("struct%q", members), true
+}
+
+func resolvedSelectorTypeName(ctx invalidSigCtx, e *ast.SelectorExpr) (string, bool) {
+	if pkgType, resolved := canonicalTypeNameObj(ctx.info.Uses[e.Sel]); resolved {
+		return pkgType, true
+	}
+	if ctx.hasUnresolvedDot {
+		return "", false
+	}
+	pkgIdent, ok := ast.Unparen(e.X).(*ast.Ident)
+	if !ok {
+		return "", false
+	}
+	impPath, found := ctx.imports[pkgIdent.Name]
+	if !found {
+		return "", false
+	}
+	return impPath + "." + e.Sel.Name, true
+}
+
 func (w *workspace) canonicalTypeExpr(ctx invalidSigCtx, expr ast.Expr) (string, bool) {
 	if expr == nil {
 		return "", false
@@ -2075,6 +2199,17 @@ func (w *workspace) canonicalTypeExpr(ctx invalidSigCtx, expr ast.Expr) (string,
 		}
 		inner, ok := w.canonicalTypeExpr(ctx, e.Elt)
 		return "[" + length + "]" + inner, ok
+	case *ast.StructType:
+		return w.canonicalMembers(ctx, e.Fields, false)
+	case *ast.InterfaceType:
+		return w.canonicalMembers(ctx, e.Methods, true)
+	case *ast.FuncType:
+		sig, ok := w.appendFieldListSignature(nil, "P:", e.Params, ctx)
+		if !ok {
+			return "", false
+		}
+		sig, ok = w.appendFieldListSignature(sig, "R:", e.Results, ctx)
+		return fmt.Sprintf("func%q", sig), ok
 	case *ast.Ellipsis:
 		inner, ok := w.canonicalTypeExpr(ctx, e.Elt)
 		return "..." + inner, ok
@@ -2092,21 +2227,7 @@ func (w *workspace) canonicalTypeExpr(ctx invalidSigCtx, expr ast.Expr) (string,
 	case *ast.IndexListExpr:
 		return w.canonicalIndexExpr(ctx, e.X, e.Indices)
 	case *ast.SelectorExpr:
-		if pkgType, resolved := canonicalTypeNameObj(ctx.info.Uses[e.Sel]); resolved {
-			return pkgType, true
-		}
-		if ctx.hasUnresolvedDot {
-			return "", false
-		}
-		pkgIdent, ok := ast.Unparen(e.X).(*ast.Ident)
-		if !ok {
-			return "", false
-		}
-		impPath, found := ctx.imports[pkgIdent.Name]
-		if !found {
-			return "", false
-		}
-		return impPath + "." + e.Sel.Name, true
+		return resolvedSelectorTypeName(ctx, e)
 	case *ast.Ident:
 		return resolvedIdentTypeName(ctx, e)
 	}
@@ -2131,11 +2252,10 @@ func (w *workspace) collectFileImportAliases(file *ast.File) (map[string]string,
 			}
 			continue
 		}
-		if name == "_" {
+		// The package declaration sets the default name. For an unavailable
+		// import only an explicit alias is evidence for its source qualifier.
+		if name == "_" || name == "" {
 			continue
-		}
-		if name == "" {
-			name = goImportLocalQualifier(p)
 		}
 		imports[name] = p
 	}

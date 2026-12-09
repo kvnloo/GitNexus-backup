@@ -19,3 +19,6 @@ func Execute() int {
 }
 
 func main() {}
+
+//line generated.go:9000
+func Follow() int { return helper("🎼") }

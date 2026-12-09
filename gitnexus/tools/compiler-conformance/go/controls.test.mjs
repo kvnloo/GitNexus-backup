@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,18 +7,40 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { compareReports } from '../compare.mjs';
 import { goCallReport, runGoOracle } from './go-report.mjs';
+import { compareGoSnapshot, readGoSnapshot } from './check.mjs';
 
 const GO_DIR = path.dirname(fileURLToPath(import.meta.url));
 const GO_REPORT_MJS = path.join(GO_DIR, 'go-report.mjs');
 
-function makeTempProject(files) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'gitnexus-go-conformance-'));
+function writeSources(dir, files) {
   for (const [rel, content] of Object.entries(files)) {
     const full = path.join(dir, rel);
     mkdirSync(path.dirname(full), { recursive: true });
     writeFileSync(full, content, 'utf8');
   }
+}
+
+function makeTempProject(files) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'gitnexus-go-conformance-'));
+  writeSources(dir, files);
   return dir;
+}
+
+function goCommand(dir, ...args) {
+  const result = spawnSync(process.env.GO?.trim() || 'go', args, {
+    cwd: dir,
+    env: {
+      ...process.env,
+      GOPROXY: 'off',
+      GONOPROXY: 'none',
+      GOSUMDB: 'off',
+      GOTOOLCHAIN: 'local',
+    },
+    encoding: 'utf8',
+    timeout: 90_000,
+  });
+  assert.ifError(result.error);
+  return result;
 }
 
 test('converts UTF-16 code units accurately for surrogate pairs before call sites', (t) => {
@@ -151,7 +173,112 @@ test('enforces module isolation without go.work and resolves cross-module import
   assert.deepEqual(wsReport.diagnostics, []);
   assert.equal(wsReport.sites.length, 1);
   assert.equal(wsReport.sites[0].target, 'mod-a/lib/lib.go#3:0');
-  assert.deepEqual(wsReport.imports, [{ from: 'mod-b/main.go', to: 'mod-a/lib/lib.go' }]);
+  assert.deepEqual(wsReport.imports, [
+    { from: 'mod-b/main.go', to: 'mod-a/lib/lib.go', start: '3:7', end: '3:29' },
+  ]);
+});
+
+test('requires a root importer to be listed in go.work', (t) => {
+  const dir = makeTempProject({
+    'go.mod': 'module example.org/root\ngo 1.21\n',
+    'go.work': 'go 1.21\nuse ./dep\n',
+    'root.go': 'package root\nimport "example.org/dep"\nfunc call() { dep.F() }\n',
+    'dep/go.mod': 'module example.org/dep\ngo 1.21\n',
+    'dep/f.go': 'package dep\nfunc F() {}\n',
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const command of ['build', 'list']) {
+    const rejected = goCommand(dir, command, '.');
+    assert.equal(rejected.status, 1, rejected.stderr);
+    assert.match(rejected.stderr, /not one of the workspace modules|not listed in go.work/);
+  }
+  const rejected = runGoOracle(dir);
+  assert.ok(rejected.diagnostics.length);
+  assert.deepEqual(rejected.imports, []);
+  assert.deepEqual(rejected.sites, []);
+  assert.deepEqual(rejected.edges, []);
+
+  writeSources(dir, { 'go.work': 'go 1.21\nuse (\n .\n ./dep\n)\n' });
+  assert.equal(goCommand(dir, 'build', '.').status, 0);
+  assert.equal(goCommand(dir, 'list', '.').stdout.trim(), 'example.org/root');
+  const accepted = runGoOracle(dir);
+  assert.deepEqual(accepted.diagnostics, []);
+  assert.equal(accepted.sites[0]?.target, 'dep/f.go#2:0');
+});
+
+test('declines guessed default import names when an external package is unavailable', (t) => {
+  const dir = makeTempProject({
+    'go.mod': 'module example.org/test\ngo 1.21\n',
+    'a/a.go': 'package a\nimport "example.org/leaf"\ntype I interface{ Run(leaf.X) }\n',
+    'b/b.go': 'package b\nimport "example.org/leaf"\ntype B struct{}\nfunc (B) Run(leaf.X) {}\n',
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.deepEqual(runGoOracle(dir).heritage, []);
+  writeSources(dir, {
+    'go.mod':
+      'module example.org/test\ngo 1.21\nrequire example.org/leaf v0.0.0\nreplace example.org/leaf => ./dep\n',
+    'dep/go.mod': 'module example.org/leaf\ngo 1.21\n',
+    'dep/dep.go': 'package declared\ntype X struct{}\n',
+  });
+  const wrongName = goCommand(dir, 'build', './...');
+  assert.equal(wrongName.status, 1, wrongName.stderr);
+  assert.match(wrongName.stderr, /undefined: leaf/);
+  assert.deepEqual(runGoOracle(dir).heritage, []);
+});
+
+test('shares the identity of standard types with locally replaced dependencies', (t) => {
+  const dir = makeTempProject({
+    'go.mod':
+      'module example.org/root\ngo 1.21\nrequire example.org/dep v0.0.0\nreplace example.org/dep => ./dep\n',
+    'root.go':
+      'package root\nimport ("time"; "example.org/dep")\nfunc Use() time.Time { return dep.Read() }\n',
+    'dep/go.mod': 'module example.org/dep\ngo 1.21\n',
+    'dep/dep.go': 'package dep\nimport "time"\nfunc Read() time.Time { return time.Time{} }\n',
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const built = goCommand(dir, 'build', '.');
+  assert.equal(built.status, 0, built.stderr);
+  assert.deepEqual(runGoOracle(dir).diagnostics, []);
+  writeSources(dir, { 'go.work': 'go 1.21\nuse (\n .\n ./dep\n)\n' });
+  assert.equal(goCommand(dir, 'build', '.').status, 0);
+  assert.deepEqual(runGoOracle(dir).diagnostics, []);
+});
+
+test('honors the module language version when deciding range over a function', (t) => {
+  const dir = makeTempProject({
+    'go.mod': 'module example.org/rangeiter\ngo 1.22\n',
+    'iter.go':
+      'package iter\nfunc seq(yield func(int) bool) { yield(7) }\nfunc run(){ for range seq {} }\n',
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.equal(goCommand(dir, 'build', '.').status, 1);
+  assert.match(runGoOracle(dir).diagnostics[0]?.message, /range.*go1.23/);
+  writeSources(dir, { 'go.mod': 'module example.org/rangeiter\ngo 1.23\n' });
+  assert.equal(goCommand(dir, 'build', '.').status, 0);
+  assert.deepEqual(runGoOracle(dir).diagnostics, []);
+});
+
+test('discards compiler recovery selectors without suppressing a valid sibling call', (t) => {
+  const dir = makeTempProject({
+    'go.mod': 'module example.org/recovery\ngo 1.21\n',
+    'lib/lib.go':
+      'package lib\ntype T struct{}\nfunc private() T {return T{}}\nfunc (T) Pub() {}\nfunc Maker() T {return T{}}\n',
+    'calls.go':
+      'package calls\nimport "example.org/recovery/lib"\nfunc Run() { lib.private().Pub(); lib.Maker().Pub() }\n',
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const built = goCommand(dir, 'build', '.');
+  assert.equal(built.status, 1, built.stderr);
+  assert.match(built.stderr, /private/);
+  const report = runGoOracle(dir);
+  const sites = report.sites.filter((s) => s.file === 'calls.go');
+  assert.deepEqual(
+    sites.map((s) => [s.start, s.end, s.target]),
+    [
+      ['3:34', '3:45', 'lib/lib.go#5:0'],
+      ['3:34', '3:51', 'lib/lib.go#4:0'],
+    ],
+  );
 });
 
 test('handles internal *_test.go and external _test packages via Origin and cross-parse lookup', (t) => {
@@ -200,20 +327,20 @@ test('prevents invalid-type conflation across distinct unresolved external packa
     'go.mod': 'module example.com/ext\n\ngo 1.21\n',
     'a/a.go': [
       'package a',
-      'import "example.com/vendor-a/cfg"',
+      'import cfg "example.com/vendor-a/cfg"',
       'type Iface interface { Configure(c cfg.Opts) error }',
       '',
     ].join('\n'),
     'b/b.go': [
       'package b',
-      'import "example.com/vendor-b/cfg"',
+      'import cfg "example.com/vendor-b/cfg"',
       'type ImplB struct{}',
       'func (x *ImplB) Configure(c cfg.Opts) error { return nil }',
       '',
     ].join('\n'),
     'c/c.go': [
       'package c',
-      'import "example.com/vendor-a/cfg"',
+      'import cfg "example.com/vendor-a/cfg"',
       'type ImplA struct{}',
       'func (x *ImplA) Configure(c cfg.Opts) error { return nil }',
       '',
@@ -234,7 +361,7 @@ test('distinguishes array lengths and nested anonymous structs/interfaces with i
     'go.mod': 'module example.com/extnested\n\ngo 1.21\n',
     'a/a.go': [
       'package a',
-      'import "example.com/vendor-a/cfg"',
+      'import cfg "example.com/vendor-a/cfg"',
       'type ArrIface interface { Apply(xs [2]cfg.Opts) error }',
       'type StructIface interface { Configure(c struct{ Opts cfg.Opts }) error }',
       'type IfaceIface interface { Wrap(w interface{ Run(cfg.Opts) }) error }',
@@ -242,16 +369,20 @@ test('distinguishes array lengths and nested anonymous structs/interfaces with i
     ].join('\n'),
     'b/b.go': [
       'package b',
-      'import "example.com/vendor-a/cfg"',
+      'import cfg "example.com/vendor-a/cfg"',
       'type SameArr struct{}',
       'func (x *SameArr) Apply(xs [2]cfg.Opts) error { return nil }',
       'type DiffArr struct{}',
       'func (x *DiffArr) Apply(xs [3]cfg.Opts) error { return nil }',
+      'type SameStruct struct{}',
+      'func (*SameStruct) Configure(v struct{ Opts cfg.Opts }) error { return nil }',
+      'type SameIface struct{}',
+      'func (*SameIface) Wrap(v interface{ Run(arg cfg.Opts) }) error { return nil }',
       '',
     ].join('\n'),
     'c/c.go': [
       'package c',
-      'import "example.com/vendor-b/cfg"',
+      'import cfg "example.com/vendor-b/cfg"',
       'type OtherStruct struct{}',
       'func (x *OtherStruct) Configure(c struct{ Opts cfg.Opts }) error { return nil }',
       'type OtherIface struct{}',
@@ -269,6 +400,34 @@ test('distinguishes array lengths and nested anonymous structs/interfaces with i
   assert.equal(pairs.has('b/b.go#5:5->a/a.go#3:5'), false);
   assert.equal(pairs.has('c/c.go#3:5->a/a.go#4:5'), false);
   assert.equal(pairs.has('c/c.go#5:5->a/a.go#5:5'), false);
+  assert.ok(pairs.has('b/b.go#7:5->a/a.go#4:5'));
+  assert.ok(pairs.has('b/b.go#9:5->a/a.go#5:5'));
+
+  // Supply the two offline dependencies only after testing recovery. The same
+  // programs are now fully typed, so go build can adjudicate the assignments.
+  const requires = ['a', 'b'].map(
+    (v) =>
+      `require example.com/vendor-${v}/cfg v0.0.0\nreplace example.com/vendor-${v}/cfg => ./deps/${v}\n`,
+  );
+  writeSources(dir, {
+    'go.mod': ['module example.com/extnested\ngo 1.21\n', ...requires].join('\n'),
+    'deps/a/go.mod': 'module example.com/vendor-a/cfg\ngo 1.21\n',
+    'deps/a/config.go': 'package cfg\ntype Opts struct{}\n',
+    'deps/b/go.mod': 'module example.com/vendor-b/cfg\ngo 1.21\n',
+    'deps/b/config.go': 'package cfg\ntype Opts struct{}\n',
+    'proof/match.go':
+      'package proof\nimport ("example.com/extnested/a"; "example.com/extnested/b")\nvar _ a.StructIface = (*b.SameStruct)(nil)\nvar _ a.IfaceIface = (*b.SameIface)(nil)\n',
+  });
+  const matching = goCommand(dir, 'build', './...');
+  assert.equal(matching.status, 0, matching.stderr);
+  writeSources(dir, {
+    'proof/reject.go':
+      'package proof\nimport ("example.com/extnested/a"; "example.com/extnested/c")\nvar _ a.StructIface = (*c.OtherStruct)(nil)\nvar _ a.IfaceIface = (*c.OtherIface)(nil)\n',
+  });
+  const rejected = goCommand(dir, 'build', './...');
+  assert.equal(rejected.status, 1, rejected.stderr);
+  assert.match(rejected.stderr, /wrong type for method Configure/);
+  assert.match(rejected.stderr, /wrong type for method Wrap/);
 });
 
 test('canonicalizes single- and multi-arg generic external types without cross-package conflation', (t) => {
@@ -276,13 +435,13 @@ test('canonicalizes single- and multi-arg generic external types without cross-p
     'go.mod': 'module example.com/extgen\n\ngo 1.21\n',
     'a/a.go': [
       'package a',
-      'import "example.com/vendor-a/api"',
+      'import api "example.com/vendor-a/api"',
       'type BoxIface interface { Load(b api.Box[int]) api.Pair[string, api.Opts] }',
       '',
     ].join('\n'),
     'b/b.go': [
       'package b',
-      'import "example.com/vendor-a/api"',
+      'import api "example.com/vendor-a/api"',
       'type SamePkg struct{}',
       'func (x *SamePkg) Load(b api.Box[int]) api.Pair[string, api.Opts] { return nil }',
       'type DiffTypeArg struct{}',
@@ -291,7 +450,7 @@ test('canonicalizes single- and multi-arg generic external types without cross-p
     ].join('\n'),
     'c/c.go': [
       'package c',
-      'import "example.com/vendor-b/api"',
+      'import api "example.com/vendor-b/api"',
       'type OtherPkg struct{}',
       'func (x *OtherPkg) Load(b api.Box[int]) api.Pair[string, api.Opts] { return nil }',
       '',
@@ -334,10 +493,10 @@ test('maps generic calls/methods via Origin and records write vs read field acce
 
   const report = runGoOracle(dir);
   assert.deepEqual(report.diagnostics, []);
-  const callTargets = report.sites.map((s) => `${s.file}:${s.start}->${s.target}`);
-  assert.ok(callTargets.includes('main.go:13:9->main.go#3:5'));
-  assert.ok(callTargets.includes('main.go:14:5->main.go#10:0'));
-  assert.ok(callTargets.includes('main.go:14:13->main.go#5:0'));
+  const callTargets = new Set(report.sites.map((s) => `${s.file}:${s.start}->${s.target}`));
+  assert.ok(callTargets.has('main.go:13:9->main.go#3:5'));
+  assert.ok(callTargets.has('main.go:14:5->main.go#10:0'));
+  assert.ok(callTargets.has('main.go:14:13->main.go#5:0'));
 
   const writes = report.accesses.filter((a) => a.accessKind === 'write');
   const reads = report.accesses.filter((a) => a.accessKind === 'read');
@@ -371,6 +530,128 @@ test('negative control detects swapped call targets via compareReports', (t) => 
     edges: expected.edges.map((e) => ({ ...e, to: 'main.go#4:0' })),
   };
   assert.throws(() => compareReports(expected, mutated), /mismatch|Missing|Unexpected/i);
+});
+
+const resolutionFixtures = path.resolve(GO_DIR, '../../../test/fixtures/lang-resolution');
+
+function assertMismatch(oracle, actual, mutate, fragments) {
+  const copy = structuredClone(actual);
+  mutate(copy);
+  assert.throws(
+    () => compareGoSnapshot(oracle, copy),
+    (error) => {
+      for (const fragment of fragments) assert.ok(error.message.includes(fragment), error.message);
+      return true;
+    },
+  );
+}
+
+test('detects changed or missing direct calls and compiler declarations in a migrated project', async () => {
+  const dir = path.join(resolutionFixtures, 'go-grouped-type-decl');
+  const oracle = runGoOracle(dir);
+  const actual = await readGoSnapshot(dir);
+  compareGoSnapshot(oracle, actual);
+  const [site] = oracle.sites;
+  const source = `${site.file}:${site.start}..${site.end}`;
+  const different = oracle.declarations.find((d) => d.kind === 'Method' && d.id !== site.target);
+  const matches = (s) => s.file === site.file && s.start === site.start && s.end === site.end;
+  assertMismatch(
+    oracle,
+    actual,
+    (copy) => {
+      copy.callReport.sites.find(matches).target = different.id;
+    },
+    [source, site.target, different.id, 'Missing', 'Unexpected'],
+  );
+  assertMismatch(
+    oracle,
+    actual,
+    (copy) => {
+      copy.callReport.sites = copy.callReport.sites.filter((s) => !matches(s));
+      copy.callReport.edges = copy.callReport.edges.filter(
+        (e) => e.from !== site.caller || e.to !== site.target,
+      );
+    },
+    [source, `edge ${site.caller} -> ${site.target}`, 'Missing'],
+  );
+  assertMismatch(
+    oracle,
+    actual,
+    (copy) => {
+      const declaration = copy.declarations.get(site.target);
+      declaration.isExported = !declaration.isExported;
+    },
+    ['Declarations mismatch', site.target, 'exported=true', 'exported=false'],
+  );
+});
+
+test('detects missing file imports and structural and method implementations in a migrated project', async () => {
+  const dir = path.join(resolutionFixtures, 'go-grouped-type-decl');
+  const oracle = runGoOracle(dir);
+  const actual = await readGoSnapshot(dir);
+  compareGoSnapshot(oracle, actual);
+  const [fileImport] = oracle.imports;
+  assertMismatch(
+    oracle,
+    actual,
+    (copy) => {
+      copy.imports = copy.imports.filter(
+        (edge) => edge !== `${fileImport.from} -> ${fileImport.to}`,
+      );
+    },
+    [
+      'Imports mismatch',
+      `${fileImport.from}:${fileImport.start}..${fileImport.end} -> ${fileImport.to}`,
+    ],
+  );
+  const implementation = oracle.heritage.find((edge) => edge.kind === 'IMPLEMENTS');
+  const heritageKey = `IMPLEMENTS: ${implementation.from} -> ${implementation.to}`;
+  assertMismatch(
+    oracle,
+    actual,
+    (copy) => {
+      copy.heritage = copy.heritage.filter((edge) => edge.key !== heritageKey);
+    },
+    ['Heritage mismatch', heritageKey],
+  );
+  const [method] = oracle.methodImpls;
+  const methodKey = `${method.from} -> ${method.to}`;
+  assertMismatch(
+    oracle,
+    actual,
+    (copy) => {
+      copy.methodImpls = copy.methodImpls.filter((edge) => edge !== methodKey);
+    },
+    ['METHOD_IMPLEMENTS mismatch', methodKey],
+  );
+});
+
+test('fails on extra direct sites and published edges in a compiler-rejected file', async () => {
+  const dir = path.join(resolutionFixtures, 'go-qualified-declared-types');
+  const oracle = runGoOracle(dir);
+  const actual = await readGoSnapshot(dir);
+  compareGoSnapshot(oracle, actual);
+  const file = 'services/foreign.go';
+  assert.ok(oracle.diagnostics.some((d) => d.file === file));
+  const caller = oracle.declarations.find((d) => d.file === file && d.name === 'SpinGadget');
+  const wrong = oracle.declarations.find((d) => d.name === 'Spin' && d.kind === 'Method');
+  const extra = { file, start: '16:8', end: '16:16', status: 'resolved', target: wrong.id };
+  assertMismatch(
+    oracle,
+    actual,
+    (copy) => {
+      copy.callReport.sites.push(extra);
+    },
+    ['Unexpected', `${file}:16:8..16:16 resolved ${wrong.id}`],
+  );
+  assertMismatch(
+    oracle,
+    actual,
+    (copy) => {
+      copy.callReport.edges.push({ from: caller.id, to: wrong.id });
+    },
+    ['Unexpected', `edge ${caller.id} -> ${wrong.id}`],
+  );
 });
 
 test('go-report.mjs CLI outputs compare.mjs-compatible JSON on stdout', (t) => {

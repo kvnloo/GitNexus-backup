@@ -135,36 +135,21 @@ export function synthesizeGoTypeBindings(rootNode: SyntaxNode): CaptureMatch[] {
             ['slice_type', 'map_type'].includes(c.type),
           );
           if (sliceOrMap !== undefined) {
-            let typeName = '';
-            if (sliceOrMap.type === 'slice_type') {
-              const elem = sliceOrMap.namedChildren.find((c) =>
-                ['type_identifier', 'qualified_type'].includes(c.type),
-              );
-              if (elem !== undefined) typeName = extractSimpleTypeNameText(elem);
-            } else if (sliceOrMap.type === 'map_type') {
-              const typeChildren = sliceOrMap.namedChildren.filter((c) =>
-                ['type_identifier', 'qualified_type'].includes(c.type),
-              );
-              const valueType = typeChildren[1] ?? typeChildren[0];
-              if (valueType !== undefined) typeName = extractSimpleTypeNameText(valueType);
-            }
-            if (typeName !== '') {
-              const nameNodes = lhs.namedChildren.filter((c) => c.type === 'identifier');
-              if (nameNodes.length > 0) {
-                out.push({
-                  '@type-binding.make': syntheticCapture('@type-binding.make', node, 'make'),
-                  '@type-binding.name': syntheticCapture(
-                    '@type-binding.name',
-                    nameNodes[0],
-                    nameNodes[0].text,
-                  ),
-                  '@type-binding.type': syntheticCapture(
-                    '@type-binding.type',
-                    sliceOrMap,
-                    typeName,
-                  ),
-                });
-              }
+            const nameNode = lhsIds[0];
+            if (nameNode !== undefined) {
+              out.push({
+                '@type-binding.make': syntheticCapture('@type-binding.make', node, 'make'),
+                '@type-binding.name': syntheticCapture(
+                  '@type-binding.name',
+                  nameNode,
+                  nameNode.text,
+                ),
+                '@type-binding.type': syntheticCapture(
+                  '@type-binding.type',
+                  sliceOrMap,
+                  sliceOrMap.text,
+                ),
+              });
             }
           }
         }

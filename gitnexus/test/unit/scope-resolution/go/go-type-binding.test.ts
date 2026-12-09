@@ -50,7 +50,8 @@ describe('Go type binding synthesis — 7 patterns', () => {
     const matches = synthesizeGoTypeBindings(tree.rootNode as any);
     const makeMatch = matches.find((m) => m['@type-binding.make']);
     expect(makeMatch?.['@type-binding.name']?.text).toBe('sl');
-    expect(makeMatch?.['@type-binding.type']?.text).toBe('User');
+    expect(makeMatch?.['@type-binding.type']?.text).toBe('[]User');
+    expect(makeMatch && interpretGoTypeBinding(makeMatch)?.rawTypeName).toBe('User');
   });
 
   it('synthesizes make(map[K]V) type binding', () => {
@@ -59,7 +60,8 @@ describe('Go type binding synthesis — 7 patterns', () => {
     const matches = synthesizeGoTypeBindings(tree.rootNode as any);
     const makeMatch = matches.find((m) => m['@type-binding.make']);
     expect(makeMatch?.['@type-binding.name']?.text).toBe('m');
-    expect(makeMatch?.['@type-binding.type']?.text).toBe('User');
+    expect(makeMatch?.['@type-binding.type']?.text).toBe('map[string]User');
+    expect(makeMatch && interpretGoTypeBinding(makeMatch)?.rawTypeName).toBe('User');
   });
 
   it('supplements qualified type constructor: pkg.Foo{}', () => {
@@ -71,7 +73,7 @@ describe('Go type binding synthesis — 7 patterns', () => {
     expect(qMatch).toBeDefined();
   });
 
-  it('prefers concrete RHS composite literal type for explicit interface var declarations', () => {
+  it('captures the interface annotation and the concrete initializer separately', () => {
     const src = `package main
 type Repository interface{ Save(User) error }
 type User struct{}
@@ -88,6 +90,14 @@ func main() {
         m['@type-binding.type']?.text === 'SqlRepository',
     );
     expect(concreteMatch).toBeDefined();
+    const annotation = matches.find(
+      (m) => m['@type-binding.assignment'] && m['@type-binding.name']?.text === 'repo',
+    );
+    expect(annotation && interpretGoTypeBinding(annotation)).toEqual({
+      boundName: 'repo',
+      rawTypeName: 'Repository',
+      source: 'annotation',
+    });
   });
 
   it('preserves pkg.Type qualifier for var-spec composite literal constructors', () => {

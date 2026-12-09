@@ -618,6 +618,29 @@ function preEmitInheritanceEdges(
   return handledSites;
 }
 
+function emitStructuralMethodImplementations(
+  graph: KnowledgeGraph,
+  nodeLookup: ReturnType<typeof buildGraphNodeLookup>,
+  matches: ReadonlyMap<SymbolDefinition, ReadonlySet<SymbolDefinition>> | undefined,
+): void {
+  for (const [method, contracts] of matches ?? []) {
+    const sourceId = resolveDefGraphId(method.filePath, method, nodeLookup);
+    if (!sourceId) continue;
+    for (const contract of contracts) {
+      const targetId = resolveDefGraphId(contract.filePath, contract, nodeLookup);
+      if (!targetId) continue;
+      graph.addRelationship({
+        id: generateId('METHOD_IMPLEMENTS', `${sourceId}->${targetId}`),
+        sourceId,
+        targetId,
+        type: 'METHOD_IMPLEMENTS',
+        confidence: EdgeConfidence.methodImplementationMatch,
+        reason: '',
+      });
+    }
+  }
+}
+
 /**
  * Emit language-inferred structural interface implementations before MRO and
  * interface dispatch are built. Languages such as Go do not declare
@@ -684,6 +707,8 @@ function emitDetectedInterfaceImplementations(
       });
     }
   }
+
+  emitStructuralMethodImplementations(graph, nodeLookup, detected.methodImplementations);
 
   // The interfaces this provider could not decide. They mint no edges — they
   // exist so a query can report a lower bound instead of a confident zero

@@ -3,7 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { compareReports } from '../compare.mjs';
+import { inspect } from 'node:util';
+import { compareCodeUnits, compareReports, relationshipSite } from '../compare.mjs';
 import { goCallReport, runGoOracle } from './go-report.mjs';
 import { runPipelineFromRepo } from '../../../dist/core/ingestion/pipeline.js';
 import { resolveDefGraphId } from '../../../dist/core/ingestion/scope-resolution/graph-bridge/ids.js';
@@ -54,18 +55,18 @@ function compareSets(label, expectedItems, actualItems, format = (item) => item)
 
 function recordLocalDecl(parsedFilePath, relFile, def, graph, nodeLookup, state) {
   const graphId = resolveDefGraphId(parsedFilePath, def, nodeLookup);
-  if (def.type === 'Property') {
-    if (graphId) {
-      const propName = def.qualifiedName ?? def.name;
-      state.propertyKeyByGraphId.set(graphId, `${relFile}#${propName}`);
-    }
-    return;
-  }
-  if (!DECLARATION_KINDS.has(def.type) || !def.declarationRange) return;
-  const canonical = `${relFile}#${def.declarationRange.startLine}:${def.declarationRange.startCol}`;
+  const property = def.type === 'Property';
+  if (!property && !DECLARATION_KINDS.has(def.type)) return;
+  // A grouped field's declaration range covers the entire struct body. Its name identifies the field.
+  const range = property ? def.nameRange : def.declarationRange;
+  if (!range) return;
+  const canonical = `${relFile}#${range.startLine}:${range.startCol}`;
   state.defCanonicalById.set(def.nodeId, canonical);
-  if (graphId) {
-    state.graphIdToCanonical.set(graphId, canonical);
+  if (graphId) state.graphIdToCanonical.set(graphId, canonical);
+  if (property) {
+    if (graphId)
+      state.propertyKeyByGraphId.set(graphId, `${relFile}#${def.qualifiedName ?? def.name}`);
+    return;
   }
   const graphNode = graphId ? graph.getNode(graphId) : undefined;
   const fallbackName =
@@ -123,10 +124,8 @@ function collectCallSites(observation, defCanonicalById) {
     if (binding.status !== 'resolved') continue;
 
     for (const targetDefId of binding.targetDefIds ?? []) {
-      const target = defCanonicalById.get(targetDefId);
-      if (target) {
-        sites.push({ file, start, end, status: 'resolved', target });
-      }
+      const target = defCanonicalById.get(targetDefId) ?? targetDefId;
+      sites.push({ file, start, end, status: 'resolved', target });
     }
   }
   return sites;
@@ -161,11 +160,24 @@ function recordHeritageRelationship(rel, graphIdToCanonical, out) {
   });
 }
 
+const INDIRECT_CALL_REASONS = new Set([
+  'interface-dispatch',
+  'interface-dispatch-self',
+  'callable-value-flow',
+]);
+
 const RELATIONSHIP_RECORDERS = {
-  CALLS(rel, graphIdToCanonical, _fileIdToRel, _propertyKeyByGraphId, out) {
-    if (rel.reason === 'interface-dispatch' || rel.reason === 'interface-dispatch-self') return;
-    const pair = resolvePair(graphIdToCanonical, rel.sourceId, rel.targetId);
-    if (pair) out.callEdges.push({ from: pair[0], to: pair[1] });
+  CALLS(rel, graphIdToCanonical, fileIdToRel, _propertyKeyByGraphId, out) {
+    if (INDIRECT_CALL_REASONS.has(rel.reason)) return;
+    const from = graphIdToCanonical.get(rel.sourceId);
+    const to = graphIdToCanonical.get(rel.targetId) ?? rel.targetId;
+    const file = from ? from.slice(0, from.lastIndexOf('#')) : fileIdToRel.get(rel.sourceId);
+    if (from) out.callEdges.push({ from, to });
+    else out.packageCalls.push({ file, target: to });
+    const site = relationshipSite('CALLS', rel, file);
+    if (site?.start !== site?.end) {
+      out.publishedSites.push({ ...site, caller: from, target: to });
+    }
   },
   IMPORTS(rel, _graphIdToCanonical, fileIdToRel, _propertyKeyByGraphId, out) {
     const pair = resolvePair(fileIdToRel, rel.sourceId, rel.targetId);
@@ -220,6 +232,8 @@ export function extractGitNexusGoSnapshot(result, observation) {
   const fileIdToRel = collectFileIds(result.graph);
   const relOut = {
     callEdges: [],
+    packageCalls: [],
+    publishedSites: [],
     imports: [],
     heritage: [],
     methodImpls: [],
@@ -245,6 +259,8 @@ export function extractGitNexusGoSnapshot(result, observation) {
       sites: callsSites,
       edges: relOut.callEdges,
     },
+    publishedSites: relOut.publishedSites,
+    packageCalls: relOut.packageCalls,
     imports: relOut.imports,
     heritage: relOut.heritage,
     methodImpls: relOut.methodImpls,
@@ -258,45 +274,8 @@ function assertKnownFixtures(names, knownNames, source) {
   }
 }
 
-function buildExclusionMap(manifest, knownNames) {
-  assert.equal(manifest.callOverrides, undefined, 'callOverrides is not allowed in projects.json');
-  assert.equal(
-    manifest.missingImports,
-    undefined,
-    'missingImports is not allowed in projects.json',
-  );
-
-  const entries = Object.entries(manifest.compilerExclusions ?? {});
-  assertKnownFixtures(
-    entries.map(([name]) => name),
-    knownNames,
-    'compilerExclusions',
-  );
-  const exclusions = new Map();
-  for (const [name, reason] of entries) {
-    assert.ok(
-      typeof reason === 'string' && reason.trim().length > 0,
-      `compilerExclusions[${name}] must be a non-empty reason string`,
-    );
-    exclusions.set(name, reason.trim());
-  }
-  return exclusions;
-}
-
-function buildDiagnosticsOnlySet(manifest, exclusions, knownNames) {
-  const names = manifest.diagnosticsOnly ?? [];
-  assertKnownFixtures(names, knownNames, 'diagnosticsOnly');
-  for (const name of names) {
-    assert.ok(
-      !exclusions.has(name),
-      `Go fixture ${name} cannot appear in both diagnosticsOnly and compilerExclusions`,
-    );
-  }
-  return new Set(names);
-}
-
 export async function compareGoProject(projectDir, options = {}) {
-  const { expectedDiagnostics = [], diagnosticsOnly = false } = options;
+  const { expectedDiagnostics = [] } = options;
 
   const projectName = path.basename(projectDir);
   const oracle = runGoOracle(projectDir, { includeTests: true });
@@ -306,10 +285,10 @@ export async function compareGoProject(projectDir, options = {}) {
     `Unexpected Go compiler diagnostics in ${projectName}`,
   );
 
-  if (diagnosticsOnly) {
-    return { skipped: true, diagnostics: oracle.diagnostics.length };
-  }
+  return compareGoSnapshot(oracle, await readGoSnapshot(projectDir));
+}
 
+export async function readGoSnapshot(projectDir) {
   let observation;
   const result = await runPipelineFromRepo(projectDir, () => {}, {
     onScopeResolved: (obs) => {
@@ -318,13 +297,50 @@ export async function compareGoProject(projectDir, options = {}) {
   });
   assert.ok(observation, `No scope resolution observation emitted for ${projectDir}`);
 
-  const actual = extractGitNexusGoSnapshot(result, observation);
+  return extractGitNexusGoSnapshot(result, observation);
+}
+
+function publishedSiteKey({ file, start, end, caller, target }) {
+  return JSON.stringify([file, start, end, caller, target]);
+}
+
+function checkPublishedSites(oracle, actual) {
+  const valid = new Set(oracle.sites.map(publishedSiteKey));
+  for (const site of actual.publishedSites) {
+    assert.ok(
+      valid.has(publishedSiteKey(site)),
+      `Unexpected published CALLS at ${site.file}:${site.start}..${site.end}: ${site.caller} -> ${site.target}`,
+    );
+  }
+  const packageCalls = new Map(
+    oracle.sites
+      .filter((site) => !site.caller)
+      .map((site) => [JSON.stringify([site.file, site.target]), site]),
+  );
+  const published = new Set();
+  for (const { file, target } of actual.packageCalls) {
+    const key = JSON.stringify([file, target]);
+    assert.ok(
+      packageCalls.has(key),
+      `Unexpected published package-level CALLS in ${file}: ${target}`,
+    );
+    published.add(key);
+  }
+  for (const [key, site] of packageCalls) {
+    assert.ok(
+      published.has(key),
+      `Missing published package-level CALLS at ${site.file}:${site.start}..${site.end}: ${site.target}`,
+    );
+  }
+}
+
+export function compareGoSnapshot(oracle, actual) {
   const errors = [];
   const checkStep = (fn) => {
     try {
       fn();
     } catch (err) {
-      errors.push(err instanceof Error ? err.message : String(err));
+      errors.push(err instanceof Error ? err.message : inspect(err));
     }
   };
 
@@ -341,6 +357,7 @@ export async function compareGoProject(projectDir, options = {}) {
 
   // 2. Direct CALLS & Struct Constructor Literals
   const expectedCalls = goCallReport(oracle);
+  checkStep(() => checkPublishedSites(oracle, actual));
   checkStep(() => {
     if (expectedCalls.sites.length > 0 || expectedCalls.edges.length > 0) {
       compareReports(expectedCalls, actual.callReport);
@@ -351,8 +368,19 @@ export async function compareGoProject(projectDir, options = {}) {
   });
 
   // 3. File Imports (blank `_ "pkg"` imports are excluded per go-imports.test.ts V1 behavior)
-  const expectedImports = oracle.imports.filter((e) => !e.blank).map((e) => `${e.from} -> ${e.to}`);
-  checkStep(() => compareSets('Imports', expectedImports, actual.imports));
+  const expectedImports = new Map(
+    oracle.imports
+      .filter((e) => !e.blank)
+      .map((e) => [`${e.from} -> ${e.to}`, `${e.from}:${e.start}..${e.end} -> ${e.to}`]),
+  );
+  checkStep(() =>
+    compareSets(
+      'Imports',
+      expectedImports.keys(),
+      actual.imports,
+      (key) => expectedImports.get(key) ?? key,
+    ),
+  );
 
   // 4. Heritage (EXTENDS & IMPLEMENTS)
   const expectedHeritage = oracle.heritage.map((h) => `${h.kind}: ${h.from} -> ${h.to}`);
@@ -368,19 +396,22 @@ export async function compareGoProject(projectDir, options = {}) {
   }
 
   return {
-    skipped: false,
     declarations: expectedDecls.length,
     sites: expectedCalls.sites.length,
     edges: expectedCalls.edges.length,
     heritage: expectedHeritage.length,
     methodImpls: expectedMethodImpls.length,
-    imports: expectedImports.length,
+    imports: expectedImports.size,
   };
 }
 
 function discoverGoProjects() {
   const dirs = [];
-  for (const base of [CONFORMANCE_FIXTURES_DIR, LANG_RESOLUTION_DIR]) {
+  for (const base of [
+    CONFORMANCE_FIXTURES_DIR,
+    LANG_RESOLUTION_DIR,
+    path.join(REPO_PACKAGE_DIR, 'test/fixtures/cross-file-binding'),
+  ]) {
     if (!existsSync(base)) continue;
     for (const entry of readdirSync(base, { withFileTypes: true })) {
       if (entry.isDirectory() && entry.name.startsWith('go-')) {
@@ -392,13 +423,20 @@ function discoverGoProjects() {
 }
 
 function runControls() {
-  const controlFile = path.join(GO_DIR, 'controls.test.mjs');
+  const controls = ['controls.test.mjs', 'published-sites.test.mjs'].map((file) =>
+    path.join(GO_DIR, file),
+  );
   execFileSync(
     process.execPath,
-    ['--test', `--test-reporter=${pathToFileURL(NATIVE_REPORTER).href}`, controlFile],
+    [
+      '--test',
+      '--test-concurrency=1',
+      `--test-reporter=${pathToFileURL(NATIVE_REPORTER).href}`,
+      ...controls,
+    ],
     {
       cwd: GO_DIR,
-      env: { ...process.env, GITNEXUS_CONFORMANCE_TEST_FILES: JSON.stringify([controlFile]) },
+      env: { ...process.env, GITNEXUS_CONFORMANCE_TEST_FILES: JSON.stringify(controls) },
       stdio: 'inherit',
     },
   );
@@ -406,23 +444,11 @@ function runControls() {
 
 async function evaluateGoProject(projectDir, opts, summary) {
   const name = path.basename(projectDir);
-  if (opts.useManifestSkips && opts.compilerExclusions.has(name)) {
-    summary.excluded++;
-    console.log(`EXCLUDE (${name}): ${opts.compilerExclusions.get(name)}`);
-    return;
-  }
-
   const expectedDiagnostics = opts.diagnosticsMap[name] ?? [];
-  const diagnosticsOnly = opts.useManifestSkips && opts.diagnosticsOnlySet.has(name);
   try {
-    const stats = await compareGoProject(projectDir, {
-      expectedDiagnostics,
-      diagnosticsOnly,
-    });
-    if (stats.skipped) {
-      summary.skipped++;
-      console.log(`SKIP (diagnosticsOnly): ${name}`);
-      return;
+    const stats = await compareGoProject(projectDir, { expectedDiagnostics });
+    if (Object.hasOwn(opts.sites, name)) {
+      assert.equal(stats.sites, opts.sites[name], `Compiler call-site count changed in ${name}`);
     }
     summary.passed++;
     if (!opts.auditMode) {
@@ -448,11 +474,15 @@ async function main() {
   const diagnosticsMap = readJson(path.join(GO_DIR, 'diagnostics.json'));
   const discoveredDirs = discoverGoProjects();
   const knownNames = new Set(discoveredDirs.map((dir) => path.basename(dir)));
-  const compilerExclusions = buildExclusionMap(manifest, knownNames);
-  const diagnosticsOnlySet = buildDiagnosticsOnlySet(manifest, compilerExclusions, knownNames);
+  const sites = manifest.sites;
+  assert.deepEqual(
+    Object.keys(sites).sort(compareCodeUnits),
+    [...knownNames].sort(compareCodeUnits),
+    'Pin the compiler site count of each discovered Go fixture in projects.json',
+  );
   assertKnownFixtures(Object.keys(diagnosticsMap), knownNames, 'diagnostics.json');
 
-  const auditMode = cliArgs.includes('--audit');
+  const auditMode = process.argv.includes('--audit');
   const positional = cliArgs.filter((a) => !a.startsWith('--'));
 
   if (!auditMode) {
@@ -462,25 +492,29 @@ async function main() {
   const projectDirs =
     positional.length > 0 ? positional.map((p) => path.resolve(process.cwd(), p)) : discoveredDirs;
 
-  const summary = { failures: [], passed: 0, skipped: 0, excluded: 0 };
+  const summary = { failures: [], passed: 0 };
   await runProjectsInOrder(
     projectDirs,
     0,
     {
       diagnosticsMap,
-      compilerExclusions,
-      diagnosticsOnlySet,
+      sites,
       auditMode,
-      useManifestSkips: positional.length === 0,
     },
     summary,
   );
 
-  console.log(
-    `\nSummary: ${summary.passed} passed, ${summary.skipped} diagnosticsOnly, ${summary.excluded} excluded, ${summary.failures.length} failed`,
-  );
+  console.log(`\nSummary: ${summary.passed} passed, ${summary.failures.length} failed`);
   if (summary.failures.length > 0) {
     process.exitCode = 1;
+  } else if (positional.length === 0 && !auditMode) {
+    for (const args of [
+      ['--test', '../fixture-ownership.test.mjs'],
+      ['../check-fixture-ownership.mjs', 'go'],
+      ['check-products.mjs'],
+    ]) {
+      execFileSync(process.execPath, args, { cwd: GO_DIR, stdio: 'inherit' });
+    }
   }
 }
 

@@ -413,6 +413,9 @@ export interface UndecidedSatisfaction {
  *  questions it could not answer. */
 export interface StructuralImplementationResult {
   readonly implementations: Map<string, readonly StructuralImplementor[]>;
+  /** Concrete methods matched to contract declarations by the provider after
+   * substituting the arguments of an observed generic interface. */
+  readonly methodImplementations?: ReadonlyMap<SymbolDefinition, ReadonlySet<SymbolDefinition>>;
   readonly undecided: readonly UndecidedSatisfaction[];
 }
 

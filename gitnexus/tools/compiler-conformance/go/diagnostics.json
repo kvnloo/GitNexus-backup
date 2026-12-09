@@ -4,56 +4,34 @@
       "file": "alpha/alpha.go",
       "line": 3,
       "column": 7,
-      "code": "typecheck",
-      "message": "could not import example.com/alpha-vendor/client (could not import example.com/alpha-vendor/client (external package not available offline))",
+      "code": "go-list",
+      "message": "cannot find module providing package example.com/alpha-vendor/client: import lookup disabled by -mod=readonly",
       "category": "error"
     },
     {
       "file": "beta/beta.go",
       "line": 3,
       "column": 7,
+      "code": "go-list",
+      "message": "cannot find module providing package example.com/beta-vendor/client: import lookup disabled by -mod=readonly",
+      "category": "error"
+    }
+  ],
+  "go-external-test-visibility": [
+    {
+      "file": "pkg/a.go",
+      "line": 8,
+      "column": 8,
       "code": "typecheck",
-      "message": "could not import example.com/beta-vendor/client (could not import example.com/beta-vendor/client (external package not available offline))",
+      "message": "undefined: onlyInInternalTest",
       "category": "error"
     },
     {
-      "file": "memory/memory.go",
-      "line": 6,
-      "column": 1,
+      "file": "pkg/a_ext_test.go",
+      "line": 10,
+      "column": 8,
       "code": "typecheck",
-      "message": "could not import github.com/foo/bar/v2 (could not import github.com/foo/bar/v2 (external package not available offline))",
-      "category": "error"
-    },
-    {
-      "file": "memory/memory.go",
-      "line": 15,
-      "column": 28,
-      "code": "typecheck",
-      "message": "undefined: bar",
-      "category": "error"
-    },
-    {
-      "file": "memory/memory.go",
-      "line": 24,
-      "column": 30,
-      "code": "typecheck",
-      "message": "undefined: bar",
-      "category": "error"
-    },
-    {
-      "file": "store/store.go",
-      "line": 6,
-      "column": 1,
-      "code": "typecheck",
-      "message": "could not import github.com/foo/bar/v2 (could not import github.com/foo/bar/v2 (external package not available offline))",
-      "category": "error"
-    },
-    {
-      "file": "store/store.go",
-      "line": 16,
-      "column": 15,
-      "code": "typecheck",
-      "message": "undefined: bar",
+      "message": "undefined: NewThing",
       "category": "error"
     }
   ],
@@ -67,21 +45,219 @@
       "category": "error"
     }
   ],
+  "go-map-element-methods": [
+    {
+      "file": "rejected.go",
+      "line": 3,
+      "column": 50,
+      "code": "typecheck",
+      "message": "cannot call pointer method Pointer on V",
+      "category": "error"
+    }
+  ],
+  "go-module-visibility-excluded-importer": [
+    {
+      "file": "orders/main.go",
+      "line": 3,
+      "column": 7,
+      "code": "go-list",
+      "message": "pattern ./...: directory prefix . does not contain modules listed in go.work or their selected dependencies",
+      "category": "error"
+    }
+  ],
+  "go-module-visibility-independent": [
+    {
+      "file": "orders/main.go",
+      "line": 3,
+      "column": 7,
+      "code": "go-list",
+      "message": "cannot find module providing package example.com/billing/repository: import lookup disabled by -mod=readonly",
+      "category": "error"
+    }
+  ],
+  "go-module-visibility-nearest": [
+    {
+      "file": "orders/main.go",
+      "line": 3,
+      "column": 7,
+      "code": "go-list",
+      "message": "cannot find module providing package example.com/billing/repository: import lookup disabled by -mod=readonly",
+      "category": "error"
+    }
+  ],
+  "go-namespace-visibility": [
+    {
+      "file": "api/api_test.go",
+      "line": 7,
+      "column": 37,
+      "code": "typecheck",
+      "message": "name target not exported by package api",
+      "category": "error"
+    },
+    {
+      "file": "dot/dot.go",
+      "line": 7,
+      "column": 29,
+      "code": "typecheck",
+      "message": "undefined: target",
+      "category": "error"
+    },
+    {
+      "file": "main/main.go",
+      "line": 8,
+      "column": 34,
+      "code": "typecheck",
+      "message": "name target not exported by package api",
+      "category": "error"
+    },
+    {
+      "file": "main/main.go",
+      "line": 12,
+      "column": 36,
+      "code": "typecheck",
+      "message": "name target not exported by package api",
+      "category": "error"
+    },
+    {
+      "file": "main/main.go",
+      "line": 16,
+      "column": 27,
+      "code": "typecheck",
+      "message": "name thing not exported by package api",
+      "category": "error"
+    },
+    {
+      "file": "main/main.go",
+      "line": 20,
+      "column": 34,
+      "code": "typecheck",
+      "message": "name hidden not exported by package api",
+      "category": "error"
+    },
+    {
+      "file": "main/main.go",
+      "line": 24,
+      "column": 24,
+      "code": "typecheck",
+      "message": "name helper not exported by package api",
+      "category": "error"
+    }
+  ],
+  "go-private-fallback": [
+    {
+      "file": "b/c.go",
+      "line": 3,
+      "column": 15,
+      "code": "typecheck",
+      "message": "undefined: uniqueWidget",
+      "category": "error"
+    },
+    {
+      "file": "b/caller.go",
+      "line": 4,
+      "column": 8,
+      "code": "typecheck",
+      "message": "undefined: uniqueHelperXyz",
+      "category": "error"
+    }
+  ],
   "go-qualified-declared-types": [
     {
       "file": "services/foreign.go",
       "line": 4,
       "column": 1,
-      "code": "typecheck",
-      "message": "could not import example.com/elsewhere/ext (could not import example.com/elsewhere/ext (external package not available offline))",
+      "code": "go-list",
+      "message": "cannot find module providing package example.com/elsewhere/ext: import lookup disabled by -mod=readonly",
       "category": "error"
     },
     {
       "file": "services/foreign.go",
       "line": 5,
       "column": 1,
+      "code": "go-list",
+      "message": "cannot find module providing package example.com/elsewhere/gadgets: import lookup disabled by -mod=readonly",
+      "category": "error"
+    }
+  ],
+  "go-selector-rejections": [
+    {
+      "file": "invalid.go",
+      "line": 17,
+      "column": 38,
       "code": "typecheck",
-      "message": "could not import example.com/elsewhere/gadgets (could not import example.com/elsewhere/gadgets (external package not available offline))",
+      "message": "ambiguous selector v.Member",
+      "category": "error"
+    },
+    {
+      "file": "invalid.go",
+      "line": 18,
+      "column": 38,
+      "code": "typecheck",
+      "message": "ambiguous selector v.Echo",
+      "category": "error"
+    },
+    {
+      "file": "invalid.go",
+      "line": 19,
+      "column": 38,
+      "code": "typecheck",
+      "message": "v.secret undefined (cannot refer to unexported field secret)",
+      "category": "error"
+    },
+    {
+      "file": "invalid.go",
+      "line": 20,
+      "column": 38,
+      "code": "typecheck",
+      "message": "v.private undefined (cannot refer to unexported method private)",
+      "category": "error"
+    },
+    {
+      "file": "invalid.go",
+      "line": 23,
+      "column": 6,
+      "code": "typecheck",
+      "message": "lib.Target (type) is not an expression",
+      "category": "error"
+    },
+    {
+      "file": "invalid.go",
+      "line": 29,
+      "column": 3,
+      "code": "typecheck",
+      "message": "x.Who undefined (type func() lib.Target has no field or method Who)",
+      "category": "error"
+    },
+    {
+      "file": "invalid.go",
+      "line": 33,
+      "column": 11,
+      "code": "typecheck",
+      "message": "ambiguous selector v.Member",
+      "category": "error"
+    },
+    {
+      "file": "invalid.go",
+      "line": 38,
+      "column": 11,
+      "code": "typecheck",
+      "message": "v.secret undefined (cannot refer to unexported field secret)",
+      "category": "error"
+    },
+    {
+      "file": "lib/external_test.go",
+      "line": 5,
+      "column": 39,
+      "code": "typecheck",
+      "message": "v.secret undefined (cannot refer to unexported field secret)",
+      "category": "error"
+    },
+    {
+      "file": "lib/external_test.go",
+      "line": 6,
+      "column": 39,
+      "code": "typecheck",
+      "message": "v.private undefined (cannot refer to unexported method private)",
       "category": "error"
     }
   ],
@@ -99,9 +275,9 @@
     {
       "file": "repo.go",
       "line": 6,
-      "column": 9,
-      "code": "typecheck",
-      "message": "could not import example.com/vendor/shapes (could not import example.com/vendor/shapes (external package not available offline))",
+      "column": 7,
+      "code": "go-list",
+      "message": "cannot find module providing package example.com/vendor/shapes: import lookup disabled by -mod=readonly",
       "category": "error"
     },
     {
