@@ -1,4 +1,4 @@
-import { compareCodeUnits } from '../compare.mjs';
+import { compareCodeUnits } from './compare.mjs';
 import { globSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -31,12 +31,38 @@ const projectReaders = new Set([
   'useFixture',
   'writeFixtureRepo',
 ]);
-const compilerProjectPath =
-  /(?:^|\/)(?:compiler-conformance\/java-[^/]+|java-resolution\/[^/]+)(?:\/|$)/;
-const javaFixturePath = /(?:^|\/)fixtures(?:\/[^/]+)*\/java(?:-[^/]+)?(?:\/|$)/;
-function isFixturePath(path) {
-  return compilerProjectPath.test(path) || javaFixturePath.test(path);
-}
+const rules = new Map([
+  [
+    'java',
+    {
+      label: 'Java',
+      extension: '.java',
+      mentionsFixture: /java|FIXTURES/i,
+      projectPaths: [
+        /(?:^|\/)(?:compiler-conformance\/java-[^/]+|java-resolution\/[^/]+)(?:\/|$)/,
+        /(?:^|\/)fixtures(?:\/[^/]+)*\/java(?:-[^/]+)?(?:\/|$)/,
+      ],
+      source: /\b(?:class|interface|enum|record)\s+[\p{L}$_]|\b(?:package|import)\s+[\w.$]+\s*;/u,
+    },
+  ],
+  [
+    'go',
+    {
+      label: 'Go',
+      extension: '.go',
+      mentionsFixture: /\bgo\b|FIXTURES/i,
+      projectPaths: [
+        /(?:^|\/)(?:compiler-conformance|lang-resolution|cross-file-binding)\/go-[^/]+(?:\/|$)/,
+      ],
+      source: /\bpackage\s+[\p{L}_]/u,
+      inlineSuites: /(?:^|\/)integration\/(?:resolvers\/|go[-.])/,
+    },
+  ],
+]);
+const fixtureRoots = new Map([
+  ['FIXTURES', 'fixtures/lang-resolution'],
+  ['CROSS_FILE_FIXTURES', 'fixtures/cross-file-binding'],
+]);
 const fsModule = /^(?:node:)?fs(?:\/promises)?$/;
 const pathModule = /^(?:node:)?path(?:\/posix|\/win32)?$/;
 
@@ -56,7 +82,7 @@ function literalIdentifier(node, bindings, seen) {
   if (binding?.path)
     return literal(binding.path.node, binding.path.scope, new Set([...seen, node.name]));
   const name = binding ? nameOf(binding.imported) : node.name;
-  return name === 'FIXTURES' ? 'fixtures' : '*';
+  return fixtureRoots.get(name) ?? '*';
 }
 
 function literal(node, bindings, seen = new Set()) {
@@ -105,26 +131,29 @@ function literal(node, bindings, seen = new Set()) {
   }
 }
 
-function javaSourceMap(node, bindings, seen = new Set()) {
+function sourceMapFixture(node, bindings, matchesFile, seen = new Set()) {
   if (!node) return '';
   if (node.type === 'Identifier' && !seen.has(node.name)) {
     const init = bindingFor(bindings, node)?.path;
-    return init ? javaSourceMap(init.node, init.scope, new Set([...seen, node.name])) : '';
+    return init
+      ? sourceMapFixture(init.node, init.scope, matchesFile, new Set([...seen, node.name]))
+      : '';
   }
   if (node.type === 'TSAsExpression' || node.type === 'TSSatisfiesExpression')
-    return javaSourceMap(node.expression, bindings, seen);
+    return sourceMapFixture(node.expression, bindings, matchesFile, seen);
   if (node.type !== 'ObjectExpression') return '';
   for (const property of node.properties) {
-    const match = javaSourceProperty(property, bindings, seen);
+    const match = sourceProperty(property, bindings, matchesFile, seen);
     if (match) return match;
   }
   return '';
 }
 
-function javaSourceProperty(property, bindings, seen) {
-  if (property.type === 'SpreadElement') return javaSourceMap(property.argument, bindings, seen);
+function sourceProperty(property, bindings, matchesFile, seen) {
+  if (property.type === 'SpreadElement')
+    return sourceMapFixture(property.argument, bindings, matchesFile, seen);
   const key = property.computed ? literal(property.key, bindings) : nameOf(property.key);
-  return typeof key === 'string' && key.endsWith('.java') ? key : '';
+  return matchesFile(key) ? key : '';
 }
 
 function requiredModule(node, scope) {
@@ -244,21 +273,17 @@ function writesFiles(binding, mocked, seen = new Set()) {
   return writes;
 }
 
-function virtualJavaSource(node, bindings) {
+function virtualSource(node, bindings, policy) {
   if (node.type !== 'ObjectProperty') return undefined;
   const key = node.computed ? literal(node.key, bindings) : nameOf(node.key);
   const value = node.value;
   const languageRow =
-    key === 'java' &&
+    key === policy.id &&
     value.type === 'ArrayExpression' &&
-    literal(value.elements[0], bindings) === 'java';
-  if (!languageRow && !(typeof key === 'string' && key.endsWith('.java'))) return undefined;
+    literal(value.elements[0], bindings) === policy.id;
+  if (!languageRow && !policy.sourceFile(key)) return undefined;
   const source = literal(languageRow ? value.elements[1] : value, bindings);
-  return /\b(?:class|interface|enum|record)\s+[\p{L}$_]|\b(?:package|import)\s+[\w.$]+\s*;/u.test(
-    source,
-  )
-    ? key
-    : undefined;
+  return policy.source.test(source) ? key : undefined;
 }
 
 function stubExports(node) {
@@ -343,36 +368,55 @@ function fixtureCall(node, bindings, mocked) {
   return { binding, method, identifier, actualFs, isProject, explicitProjectPath };
 }
 
-function fixtureArgument(node, bindings, { method, actualFs, isProject, explicitProjectPath }) {
+function fixtureArgument(
+  node,
+  bindings,
+  { method, actualFs, isProject, explicitProjectPath },
+  policy,
+) {
   if ((actualFs && fsCalls.has(method)) || isProject || explicitProjectPath) {
     const count = twoPathFsCalls.has(method) ? 2 : 1;
     const paths = explicitProjectPath ? [node] : node.arguments.slice(0, count);
     for (const arg of paths) {
       const candidate = literal(arg, bindings).replaceAll('\\', '/');
-      if (isFixturePath(candidate) || (actualFs && candidate.endsWith('.java'))) return candidate;
+      if (policy.ownsProject(candidate) || (actualFs && policy.sourceFile(candidate)))
+        return candidate;
     }
   }
   if (isProject && (method === 'useFixture' || method === 'writeFixtureRepo'))
-    return javaSourceMap(node.arguments[1], bindings);
+    return sourceMapFixture(node.arguments[1], bindings, policy.projectFile);
   return '';
 }
 
-function writtenFixture(node, bindings, { identifier, binding }, mocked) {
+function writtenFixture(node, bindings, { identifier, binding }, mocked, policy) {
   if (!identifier || !binding) return '';
   for (const arg of node.arguments) {
-    const candidate = (javaSourceMap(arg, bindings) || literal(arg, bindings)).replaceAll(
-      '\\',
-      '/',
-    );
-    if ((candidate.endsWith('.java') || isFixturePath(candidate)) && writesFiles(binding, mocked))
+    const candidate = (
+      sourceMapFixture(arg, bindings, policy.sourceFile) || literal(arg, bindings)
+    ).replaceAll('\\', '/');
+    if (
+      (policy.sourceFile(candidate) || policy.ownsProject(candidate)) &&
+      writesFiles(binding, mocked)
+    )
       return candidate;
   }
   return '';
 }
 
-/** Detect Java file fixtures and virtual source maps. Vitest setup also observes the parser. */
-export function javaFixtureUses(source, filename = 'suite.test.ts') {
-  if (!/java|FIXTURES/i.test(source)) return [];
+/** Check compiler-owned project paths throughout Vitest and source maps in the migrated suites. */
+export function fixtureUses(provider, source, filename = 'suite.test.ts') {
+  const rule = rules.get(provider);
+  if (!rule) throw new Error('Unknown fixture owner: ' + provider);
+  if (!rule.mentionsFixture.test(source)) return [];
+  const inspectInline = rule.inlineSuites?.test(filename.replaceAll('\\', '/')) ?? true;
+  const projectFile = (value) => typeof value === 'string' && value.endsWith(rule.extension);
+  const policy = {
+    ...rule,
+    id: provider,
+    ownsProject: (candidate) => rule.projectPaths.some((pattern) => pattern.test(candidate)),
+    projectFile,
+    sourceFile: (value) => inspectInline && projectFile(value),
+  };
   const tree = parse(source, {
     sourceType: 'unambiguous',
     plugins: ['typescript', ...(filename.endsWith('x') ? ['jsx'] : [])],
@@ -394,17 +438,18 @@ export function javaFixtureUses(source, filename = 'suite.test.ts') {
   }
   findMocks(tree.program);
   function visit({ node, scope: bindings }) {
-    const virtual = virtualJavaSource(node, bindings);
+    const virtual = inspectInline && virtualSource(node, bindings, policy);
     if (virtual)
       inlineSources.push({
         line: node.loc.start.line,
-        method: 'inline Java source',
+        method: `inline ${rule.label} source`,
         path: virtual,
       });
     if (node.type !== 'CallExpression' && node.type !== 'NewExpression') return;
     const call = fixtureCall(node, bindings, mocked);
     const match =
-      fixtureArgument(node, bindings, call) || writtenFixture(node, bindings, call, mocked);
+      fixtureArgument(node, bindings, call, policy) ||
+      writtenFixture(node, bindings, call, mocked, policy);
     if (match) findings.push({ line: node.loc.start.line, method: call.method, path: match });
   }
   traverse(tree, { 'ObjectProperty|CallExpression|NewExpression': visit });
@@ -413,17 +458,20 @@ export function javaFixtureUses(source, filename = 'suite.test.ts') {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const root = fileURLToPath(new URL('../../../test/', import.meta.url));
+  const provider = process.argv[2];
+  const rule = rules.get(provider);
+  if (!rule) throw new Error('Specify a fixture owner: ' + [...rules.keys()].join(', '));
+  const root = fileURLToPath(new URL('../../test/', import.meta.url));
   const findings = [];
   for (const file of globSync('**/*.{test,spec}.{ts,tsx,js,jsx,mts,mjs,cts,cjs}', { cwd: root })) {
-    for (const issue of javaFixtureUses(readFileSync(path.join(root, file), 'utf8'), file))
+    for (const issue of fixtureUses(provider, readFileSync(path.join(root, file), 'utf8'), file))
       findings.push(file + ':' + issue.line + ' ' + issue.method + ' ' + issue.path);
   }
   if (findings.length) {
     console.error(
-      'Run Java source fixtures in compiler conformance:\n' +
+      `Run ${rule.label} source fixtures in compiler conformance:\n` +
         findings.toSorted(compareCodeUnits).join('\n'),
     );
     process.exitCode = 1;
-  } else console.log('Java fixture ownership passed');
+  } else console.log(`${rule.label} fixture ownership passed`);
 }
