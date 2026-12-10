@@ -49,13 +49,8 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: ./.github/actions/setup-gitnexus
-      # Keep the packaged shared runtime used by parse-cache identity. Collect V8
-      # ranges in individual tsc outputs with the imports and offsets their maps describe.
-      - name: Compile source-mapped conformance runtime
-        working-directory: gitnexus
-        run: |
-          mv dist/core/ingestion/workers/parse-worker.bundled.js "$RUNNER_TEMP/parse-worker.bundled.js"
-          node node_modules/typescript/lib/tsc.js --sourceMap
+        env:
+          GITNEXUS_BUILD_SOURCE_MAPS: '1'
       - name: Ensure FTS + VECTOR extensions installed
         working-directory: gitnexus
         run: node --import tsx scripts/ensure-fts.ts
@@ -80,7 +75,7 @@ jobs:
         working-directory: gitnexus
         run: >-
           node tools/compiler-conformance/report-source-coverage.mjs
-          "$RUNNER_TEMP/conformance-v8" coverage/conformance/source-coverage.json
+          "$RUNNER_TEMP/conformance-v8" coverage/conformance/source-coverage.json --require-bundled-worker
       - name: Upload compiler conformance LCOV
         uses: ./.github/actions/upload-test-artifact
         with:

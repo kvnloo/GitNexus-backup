@@ -1,3 +1,4 @@
+import { bundledParseWorker } from '../../bundled-worker.mjs';
 import assert from 'node:assert/strict';
 import { globSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -13,11 +14,7 @@ import { runInSequence } from '../../../../test/helpers/run-in-sequence.mjs';
 import { runGoOracle } from '../go-report.mjs';
 
 function parserFor(t) {
-  const worker = new URL(
-    '../../../../dist/core/ingestion/workers/parse-worker.js',
-    import.meta.url,
-  );
-  const pool = createWorkerPool(worker, 1);
+  const pool = createWorkerPool(bundledParseWorker, 1);
   t.after(() => pool.terminate());
   return pool;
 }

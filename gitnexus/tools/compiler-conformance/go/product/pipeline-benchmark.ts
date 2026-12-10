@@ -14,7 +14,7 @@
  * usual worker threshold and measures parsing and scope capture together.
  *
  * The second suite ("worker pool — issue #1848") reproduces the actual bug:
- * it points the pool at the COMPILED `dist/.../parse-worker.js` (real
+ * it points the pool at the packaged `dist/.../parse-worker.bundled.js` (real
  * worker_threads), generates one ~400 KiB generated-DAO file plus padding so
  * the 15-file worker threshold trips, and runs with a short sub-batch idle
  * timeout. Under the buggy code the worker looks idle while inside
@@ -31,7 +31,7 @@ import { describe, it } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { bundledParseWorker } from '../../bundled-worker.mjs';
 import { makeScopeId, type ParsedFile, type SymbolDefinition } from 'gitnexus-shared';
 import { finalizeScopeModel } from '../../../../dist/core/ingestion/finalize-orchestrator.js';
 import { createSemanticModel } from '../../../../dist/core/ingestion/model/semantic-model.js';
@@ -52,13 +52,6 @@ function scalingLabel(ratio: number): string {
 }
 
 const MODULE_PATH = 'example.com/go-bench';
-
-/** Load the same compiled worker as the production pipeline. */
-const DIST_WORKER_URL = new URL(
-  '../../../../dist/core/ingestion/workers/parse-worker.js',
-  import.meta.url,
-);
-const DIST_WORKER_AVAILABLE = fs.existsSync(fileURLToPath(DIST_WORKER_URL));
 
 interface BenchResult {
   fileCount: number;
@@ -344,13 +337,6 @@ if (BENCH_ENABLED)
 
 if (BENCH_ENABLED)
   describe('Go pipeline benchmark — worker pool (issue #1848)', () => {
-    if (!DIST_WORKER_AVAILABLE) {
-      // Surfaced once when the bench is requested but the worker is unbuilt.
-      throw new Error(
-        `[go-bench] Cannot run worker-pool suite: compiled worker not found at\n  ${fileURLToPath(DIST_WORKER_URL)}\n  Build first: (cd gitnexus && npm run build)\n`,
-      );
-    }
-
     // Tunables mirror run-analyze-repro.sh. 800 entities ≈ 406 KiB — under the
     // 512 KiB GITNEXUS_MAX_FILE_SIZE ceiling so the file is parsed, not skipped.
     const entityCount = Number(process.env.REPRO_GO_ENTITIES ?? 800);
@@ -382,7 +368,7 @@ if (BENCH_ENABLED)
             skipGraphPhases: true,
             // Real worker_threads against the compiled worker — the surface the
             // bug actually lives on.
-            parseWorkerUrl: DIST_WORKER_URL,
+            parseWorkerUrl: bundledParseWorker,
             // Match the repro's chunking so the byte budget mirrors the issue.
             chunkByteBudget: 262144,
             parseChunkConcurrency: 1,
@@ -400,7 +386,7 @@ if (BENCH_ENABLED)
               `\n  files: ${fileCount} (1 big @ ${Math.round(bigFileBytes / 1024)} KiB + 14 pad)` +
               `\n  entities: ${entityCount}, sub-batch idle timeout: ${subBatchTimeoutMs}ms` +
               `\n  elapsed: ${elapsedMs}ms, peak heap: ${heapSampler.peakMB()}MB` +
-              `\n  usedWorkerPool: ${result.usedWorkerPool}` +
+              `\n  usedWorkerPool: ${result.usedWorkerPool}, worker: ${bundledParseWorker.href}` +
               `\n  nodes: ${result.graph.nodeCount} (survival floor ${survivalFloor}) → ${survived ? 'SURVIVED' : 'QUARANTINED (bug reproduced)'}`,
           );
 

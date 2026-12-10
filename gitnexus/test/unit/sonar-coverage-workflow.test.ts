@@ -456,20 +456,18 @@ describe.skipIf(process.platform === 'win32')('selected CI checks', () => {
   });
 });
 
-it('collects conformance coverage from individual compiler outputs with matching source maps', () => {
+it('records conformance coverage from the packaged worker with source maps', () => {
   const steps = readWorkflow('ci-tests').jobs['compiler-conformance'].steps ?? [];
-  const setup = steps.findIndex((step) => step.uses === './.github/actions/setup-gitnexus');
-  const compile = namedStep(steps, 'Compile source-mapped conformance runtime');
+  const setup = steps.find((step) => step.uses === './.github/actions/setup-gitnexus');
   const compare = namedStep(steps, 'Compare fixture declarations with GitNexus');
-  expect(setup).toBeGreaterThanOrEqual(0);
-  expect(steps.indexOf(compile)).toBeGreaterThan(setup);
-  expect(steps.indexOf(compile)).toBeLessThan(steps.indexOf(compare));
-  expect(compile).toMatchObject({ 'working-directory': 'gitnexus' });
-  expect(compile.run?.trim().split('\n')).toEqual([
-    'mv dist/core/ingestion/workers/parse-worker.bundled.js "$RUNNER_TEMP/parse-worker.bundled.js"',
-    'node node_modules/typescript/lib/tsc.js --sourceMap',
-  ]);
+  const evidence = namedStep(steps, 'Record conformance source coverage');
+  expect(setup?.env?.GITNEXUS_BUILD_SOURCE_MAPS).toBe('1');
+  expect(steps.indexOf(setup!)).toBeLessThan(steps.indexOf(compare));
+  expect(steps.indexOf(compare)).toBeLessThan(steps.indexOf(evidence));
+  const commands = steps.map((step) => step.run ?? '').join('\n');
+  expect(commands).not.toMatch(/\b(?:mv|rm|unlink)\s+[^\n]*parse-worker\.bundled\.js/u);
   expect(compare.env?.NODE_V8_COVERAGE).toBe('${{ runner.temp }}/conformance-v8');
+  expect(evidence.run).toContain('--require-bundled-worker');
 });
 
 describe('GitHub Actions coverage reports', () => {
