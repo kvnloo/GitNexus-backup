@@ -11,7 +11,7 @@
     "go-constant-initializers": 15,
     "go-constructor-type-inference": 5,
     "go-consumer-before-provider": 3,
-    "go-conversion-operands": 12,
+    "go-conversion-operands": 13,
     "go-cross-file": 4,
     "go-deep-field-chain": 2,
     "go-extern-qualified-signatures": 1,

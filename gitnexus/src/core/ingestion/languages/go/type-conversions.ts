@@ -7,6 +7,7 @@ import {
   type SymbolDefinition,
 } from 'gitnexus-shared';
 import type { ScopeResolutionIndexes } from '../../model/scope-resolution-indexes.js';
+import type { TypeReferenceBinding } from '../../scope-resolution/contract/scope-resolver.js';
 import type { WorkspaceResolutionIndex } from '../../scope-resolution/workspace-index.js';
 import { isNamespaceNameShadowed, lookupNameClaim } from '../../scope-resolution/scope/walkers.js';
 import { sourceRangeKey } from '../../utils/ast-helpers.js';
@@ -14,11 +15,31 @@ import { indexGoDeclarationPackages, type GoDeclarationPackages } from './declar
 import { goSimpleName, isExportedGoName } from './name-fallback-visibility.js';
 
 type ModuleScopes = WorkspaceResolutionIndex['moduleScopeByFile'];
-type Declaration = SymbolDefinition | null | undefined;
+interface RedeclaredTypes {
+  readonly candidateIds: readonly string[];
+}
+type Declaration = SymbolDefinition | RedeclaredTypes | null | undefined;
+type ConversionBindings = Map<ReferenceSite, TypeReferenceBinding>;
+const conversionBindings = new WeakMap<ScopeResolutionIndexes['scopeTree'], ConversionBindings>();
+
+export function goConversionTypeBindings(scopes: ScopeResolutionIndexes): ConversionBindings {
+  let bindings = conversionBindings.get(scopes.scopeTree);
+  if (!bindings) {
+    bindings = new Map();
+    conversionBindings.set(scopes.scopeTree, bindings);
+  }
+  return bindings;
+}
+
+function areRedeclaredTypes(choice: Declaration): choice is RedeclaredTypes {
+  return choice != null && 'candidateIds' in choice;
+}
+
 interface ConversionContext {
   indexes: ScopeResolutionIndexes;
   modules: ModuleScopes;
   packages: GoDeclarationPackages;
+  typeBindings: ConversionBindings;
 }
 const integerWidth = new Map([
   ['int8', 8],
@@ -50,6 +71,16 @@ function uniqueDeclaration(
   return first && declarations.every((def) => def.nodeId === first.nodeId) ? first : undefined;
 }
 
+function selectDeclaration(declarations: readonly SymbolDefinition[]): Declaration {
+  const unique = uniqueDeclaration(declarations);
+  if (unique || declarations.length === 0) return unique;
+  // Even an invalid redeclaration cannot turn two type names into a callable.
+  if (declarations.every((def) => def.type === 'Class')) {
+    return { candidateIds: declarations.map((def) => def.nodeId) };
+  }
+  return null;
+}
+
 function scanDeclaration(
   name: string,
   files: ReadonlySet<string>,
@@ -57,11 +88,11 @@ function scanDeclaration(
 ): Declaration {
   const declarations: SymbolDefinition[] = [];
   for (const file of files) {
-    const module = modules.get(file)!;
+    const module = modules.get(file);
     if (nameClaimsFor(module, name).some((claim) => claim.kind === 'blocked')) return null;
     declarations.push(...packageDeclarations(module.bindings.get(name) ?? []));
   }
-  return declarations.length ? (uniqueDeclaration(declarations) ?? null) : undefined;
+  return selectDeclaration(declarations);
 }
 
 // Each package partition and linked import target set can answer the same name repeatedly.
@@ -91,7 +122,8 @@ export function findGoPackageDeclaration(
   files: ReadonlySet<string>,
   modules: ModuleScopes,
 ): SymbolDefinition | undefined {
-  return packageSelection(name, files, modules) ?? undefined;
+  const selected = packageSelection(name, files, modules);
+  return areRedeclaredTypes(selected) ? undefined : (selected ?? undefined);
 }
 
 function nominal(def: SymbolDefinition | undefined): SymbolDefinition | undefined {
@@ -116,7 +148,7 @@ function conversionOwner(
   // exports cannot establish which package the source meant.
   if (!ctx.packages.onePackage(files)) return null;
   const member = packageSelection(site.name, files, ctx.modules);
-  return member === null ? null : nominal(member);
+  return member === null || areRedeclaredTypes(member) ? member : nominal(member);
 }
 
 function unshadowedInteger(
@@ -152,7 +184,7 @@ function provesIntegerConversion(
   ctx: ConversionContext,
 ): boolean {
   if (!owner.declaredType || site.arity !== 1) return false;
-  const declaration = ctx.modules.get(owner.filePath)!;
+  const declaration = ctx.modules.get(owner.filePath);
   const bits = unshadowedInteger(owner.declaredType, declaration.id, ctx);
   if (!bits) return false;
   const open = callText.indexOf('(');
@@ -179,7 +211,7 @@ function bareConversionOwner(
   site: ReferenceSite,
   file: string,
   ctx: ConversionContext,
-): SymbolDefinition | undefined {
+): Declaration {
   const start = site.lookupScope ?? site.inScope;
   const claim = lookupNameClaim(start, site.name, ctx.indexes, {
     position: site.atRange,
@@ -187,10 +219,13 @@ function bareConversionOwner(
     callee: true,
   });
   if (claim.status === 'blocked') return undefined;
-  const lexical = nominal(uniqueDeclaration(claim.bindings.map(({ def }) => def)));
+  const visible = selectDeclaration(claim.bindings.map(({ def }) => def));
+  if (areRedeclaredTypes(visible)) return visible;
+  const lexical = nominal(visible ?? undefined);
   if (claim.status === 'resolved' && (!lexical || claim.scope?.kind !== 'Module')) return lexical;
   const files = ctx.packages.filesFor(file);
   const selected = files && packageSelection(site.name, files, ctx.modules);
+  if (areRedeclaredTypes(selected)) return selected;
   if (selected === null || (lexical && selected && lexical.nodeId !== selected.nodeId))
     return undefined;
   return nominal(selected ?? lexical);
@@ -243,6 +278,15 @@ function conversionAt(
 ): { reference: ReferenceSite; value: SymbolDefinition | null } | undefined {
   const owner = conversionOwner(site, file, namespaceFiles, ctx);
   if (owner === undefined) return undefined;
+  if (areRedeclaredTypes(owner)) {
+    const reference: ReferenceSite = { ...site, kind: 'type-reference' };
+    ctx.typeBindings.set(reference, {
+      reason: 'type-reference-ambiguous',
+      detail: 'multiple declarations of the conversion type',
+      candidateIds: owner.candidateIds,
+    });
+    return { reference, value: null };
+  }
   if (owner === null) {
     // Only a qualified name with competing declarations reaches this case.
     return {
@@ -277,6 +321,7 @@ export function createGoTypeConversionRefiner(
     indexes,
     modules,
     packages: indexGoDeclarationPackages(indexes, modules, fileContents),
+    typeBindings: goConversionTypeBindings(indexes),
   };
   const offset = createOffsetLookup();
   return (
@@ -286,7 +331,7 @@ export function createGoTypeConversionRefiner(
     provenConversions: Map<string, SymbolDefinition>,
   ): ReadonlyMap<ReferenceSite, ReferenceSite> => {
     const replacements = new Map<ReferenceSite, ReferenceSite>();
-    const source = { content: fileContents.get(file)! };
+    const source = { content: fileContents.get(file) };
     const owners = new Map<string, SymbolDefinition | null>();
     for (const site of sites) {
       if (site.kind !== 'call' || !nominalNames.has(site.name)) continue;

@@ -1,6 +1,7 @@
 import type { ParsedFile } from 'gitnexus-shared';
 import { SupportedLanguages } from 'gitnexus-shared';
 import { refineGoImportedReferences } from './imported-references.js';
+import { goConversionTypeBindings } from './type-conversions.js';
 import { buildGoMro, resolveGoMember } from './selector.js';
 import { populateGoOwners, populateGoWorkspaceOwners } from './method-owners.js';
 import type { ScopeResolver } from '../../scope-resolution/contract/scope-resolver.js';
@@ -45,6 +46,7 @@ export const goScopeResolver: ScopeResolver = {
 
   resolveImportBinding: resolveGoImportBinding,
   refineImportedReferences: refineGoImportedReferences,
+  bindTypeReferences: (_files, scopes) => goConversionTypeBindings(scopes),
 
   expandsWildcardTo: (targetModuleScope, parsedFiles) =>
     expandGoWildcardNames(targetModuleScope, parsedFiles),

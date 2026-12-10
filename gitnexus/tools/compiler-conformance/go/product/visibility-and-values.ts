@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, before, it } from 'node:test';
+import { compareCodeUnits } from '../../compare.mjs';
 import { runPipelineFromRepo } from '../../../../dist/core/ingestion/pipeline.js';
 import { emitGoScopeCaptures } from '../../../../dist/core/ingestion/languages/go/captures.js';
 import { collectGoConstantCaptures } from '../../../../dist/core/ingestion/languages/go/constant-captures.js';
@@ -76,7 +77,9 @@ it('preserves package constant evidence and distinguishes imported conversions f
     },
   });
   assert.ok(result.usedWorkerPool && observed);
-  assert.deepEqual(rejectedConstants.sort(), [
+  const orderedConstants = [...rejectedConstants];
+  orderedConstants.sort(compareCodeUnits);
+  assert.deepEqual(orderedConstants, [
     'Duplicate',
     'Duplicate',
     'Hidden',
@@ -84,6 +87,31 @@ it('preserves package constant evidence and distinguishes imported conversions f
     'Missing',
     'TooLow',
   ]);
+});
+
+it('records a type ambiguity for redeclared conversion types and retains a real function call', async () => {
+  const result = await analyzeFixture('compiler-conformance/go-conversion-operands');
+  const refusals = result.resolutionOutcomes.flatMap((outcome) =>
+    outcome.kind === 'suppressed' &&
+    outcome.reason === 'type-reference-ambiguous' &&
+    outcome.name === 'Status'
+      ? [[outcome.filePath, outcome.candidateIds.length]]
+      : [],
+  );
+  refusals.sort(([left], [right]) => compareCodeUnits(left, right));
+  assert.deepEqual(refusals, [
+    ['rejected/redeclarations.go', 2],
+    ['rejected/redeclared/first.go', 2],
+  ]);
+  const callers = new Set(['Bare', 'QualifiedRedeclaration']);
+  const guessed = getRelationships(result, 'USES').filter(
+    (edge) => callers.has(edge.source) && edge.target === 'Status',
+  );
+  assert.deepEqual(guessed, []);
+  assert.deepEqual(
+    callsFrom(result, 'CallFunction').map((edge) => edge.target),
+    ['Choice'],
+  );
 });
 
 describe('Go test-package visibility across all resolution confidence tiers', () => {

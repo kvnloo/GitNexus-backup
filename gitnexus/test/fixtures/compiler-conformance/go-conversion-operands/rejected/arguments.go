@@ -16,3 +16,7 @@ type Box[T ~string] struct{}
 func (Box[byte]) ValueReceiver(s byte) int    { return numeric.Byte(s).Value() }
 func (*Box[byte]) PointerReceiver(s byte) int { return numeric.Byte(s).Value() }
 func WrongArity() int                         { return numeric.Byte(1, 2).Value() }
+
+// Neither a pointer nor a slice is convertible to its underlying element's integer type.
+func PointerArgument(x *byte) int { return numeric.Byte(x).Value() }
+func SliceArgument(x []byte) int  { return numeric.Byte(x).Value() }

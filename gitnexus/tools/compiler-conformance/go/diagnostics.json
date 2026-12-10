@@ -235,11 +235,59 @@
       "category": "error"
     },
     {
+      "file": "rejected/arguments.go",
+      "line": 21,
+      "column": 56,
+      "code": "typecheck",
+      "message": "cannot convert x (variable of type *byte) to type numeric.Byte",
+      "category": "error"
+    },
+    {
+      "file": "rejected/arguments.go",
+      "line": 22,
+      "column": 56,
+      "code": "typecheck",
+      "message": "cannot convert x (variable of type []byte) to type numeric.Byte",
+      "category": "error"
+    },
+    {
       "file": "rejected/nominal/owner.go",
       "line": 10,
       "column": 61,
       "code": "typecheck",
       "message": "Count(v).Value undefined (type Count has no field or method Value)",
+      "category": "error"
+    },
+    {
+      "file": "rejected/redeclared/first.go",
+      "line": 3,
+      "column": 5,
+      "code": "typecheck",
+      "message": "\tother declaration of Status",
+      "category": "error"
+    },
+    {
+      "file": "rejected/redeclared/mixed/first.go",
+      "line": 3,
+      "column": 5,
+      "code": "typecheck",
+      "message": "\tother declaration of Choice",
+      "category": "error"
+    },
+    {
+      "file": "rejected/redeclared/mixed/second.go",
+      "line": 3,
+      "column": 5,
+      "code": "typecheck",
+      "message": "Choice redeclared in this block",
+      "category": "error"
+    },
+    {
+      "file": "rejected/redeclared/second.go",
+      "line": 3,
+      "column": 5,
+      "code": "typecheck",
+      "message": "Status redeclared in this block",
       "category": "error"
     },
     {

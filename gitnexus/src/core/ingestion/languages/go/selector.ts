@@ -71,7 +71,7 @@ function nextEmbeddingLevel(
     for (const id of directBases.get(def) ?? []) {
       if (seen.has(id)) continue;
       // buildMro keeps only parent IDs from the workspace's parsed definitions.
-      const base = scopes.defs.get(id)!;
+      const base = scopes.defs.get(id);
       next.set(base, {
         paths: Math.min(2, (next.get(base)?.paths ?? 0) + path.paths),
         indirect: path.indirect || goEmbedsPointer(scopes, def.nodeId, id),
@@ -159,7 +159,7 @@ function fieldPath(site: ReferenceSite, scopes: ScopeResolutionIndexes) {
     }
     return { base: chain.baseReceiverName, fields, scope: site.inScope, position: site.atRange };
   }
-  const name = site.explicitReceiver!.name;
+  const name = site.explicitReceiver.name;
   const alias = findReceiverTypeBinding(site.inScope, name, scopes, { position: site.atRange });
   if (alias?.source !== 'assignment-inferred' || !alias.rawName.includes('.')) return undefined;
   const [base, ...fields] = alias.rawName.split('.');
@@ -193,7 +193,7 @@ function rejectedFieldReceiver(
       };
     }
     // Both member tables register their declarations by owner ID.
-    ref = fieldScopes.get(scopes)?.get(selected.ownerId!)?.typeBindings.get(name);
+    ref = fieldScopes.get(scopes)?.get(selected.ownerId)?.typeBindings.get(name);
   }
   return undefined;
 }
@@ -240,7 +240,8 @@ function mapElementLacksAddress(
   model: SemanticModel,
 ): boolean {
   const chain = decodeReceiverChain(site.receiverChain);
-  if (!chain || chain.truncated || !chain.steps.some((step) => step.kind === 'index')) return false;
+  if (chain?.truncated !== false || !chain.steps.some((step) => step.kind === 'index'))
+    return false;
   const binding = findReceiverTypeBinding(site.inScope, chain.baseReceiverName, scopes, {
     position: site.atRange,
   });
@@ -264,7 +265,7 @@ export const resolveGoMember: NonNullable<ScopeResolver['resolveReceiverMember']
   scopes,
   model,
 ) => {
-  const file = scopes.scopeTree.getScope(site.inScope)!.filePath;
+  const file = scopes.scopeTree.getScope(site.inScope).filePath;
   const rejected = rejectedFieldReceiver(site, scopes, model, file);
   if (rejected) return rejected;
   const matches = nearestMembers(owner, name, scopes, model);

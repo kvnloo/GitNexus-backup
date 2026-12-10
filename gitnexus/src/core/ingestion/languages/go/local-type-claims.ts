@@ -51,7 +51,7 @@ function goPackageTypeAliasClaims(scope: SyntaxNode): Capture | undefined {
     if (statement.type !== 'type_declaration') continue;
     for (const spec of statement.namedChildren) {
       if (spec.type !== 'type_alias') continue;
-      const name = spec.childForFieldName('name')!; // Required by the type_alias grammar.
+      const name = spec.childForFieldName('name'); // Required by the type_alias grammar.
       const { text, range } = nodeToCapture('@scope.name-claims', name);
       claims.push({ name: text, kind: 'blocked', range, hoisted: true });
     }
