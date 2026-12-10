@@ -48,13 +48,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Enable source maps for conformance coverage
+      - uses: ./.github/actions/setup-gitnexus
+      # Keep the packaged shared runtime used by parse-cache identity. Collect V8
+      # ranges in individual tsc outputs with the imports and offsets their maps describe.
+      - name: Compile source-mapped conformance runtime
         working-directory: gitnexus
         run: |
-          jq '.compilerOptions.sourceMap = true' tsconfig.json > "$RUNNER_TEMP/conformance-tsconfig.json"
-          mv "$RUNNER_TEMP/conformance-tsconfig.json" tsconfig.json
-      # npm ci runs prepare, including the production build and shared-module rewrites.
-      - uses: ./.github/actions/setup-gitnexus
+          mv dist/core/ingestion/workers/parse-worker.bundled.js "$RUNNER_TEMP/parse-worker.bundled.js"
+          node node_modules/typescript/lib/tsc.js --sourceMap
       - name: Ensure FTS + VECTOR extensions installed
         working-directory: gitnexus
         run: node --import tsx scripts/ensure-fts.ts

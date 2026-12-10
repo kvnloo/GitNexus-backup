@@ -7,6 +7,7 @@ import { load } from 'js-yaml';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 type Step = {
+  uses?: string;
   name?: string;
   run?: string;
   if?: string;
@@ -453,6 +454,22 @@ describe.skipIf(process.platform === 'win32')('selected CI checks', () => {
       expect(step.with?.['run-id']).toBe('${{ fromJSON(inputs.plan).source }}');
     }
   });
+});
+
+it('collects conformance coverage from individual compiler outputs with matching source maps', () => {
+  const steps = readWorkflow('ci-tests').jobs['compiler-conformance'].steps ?? [];
+  const setup = steps.findIndex((step) => step.uses === './.github/actions/setup-gitnexus');
+  const compile = namedStep(steps, 'Compile source-mapped conformance runtime');
+  const compare = namedStep(steps, 'Compare fixture declarations with GitNexus');
+  expect(setup).toBeGreaterThanOrEqual(0);
+  expect(steps.indexOf(compile)).toBeGreaterThan(setup);
+  expect(steps.indexOf(compile)).toBeLessThan(steps.indexOf(compare));
+  expect(compile).toMatchObject({ 'working-directory': 'gitnexus' });
+  expect(compile.run?.trim().split('\n')).toEqual([
+    'mv dist/core/ingestion/workers/parse-worker.bundled.js "$RUNNER_TEMP/parse-worker.bundled.js"',
+    'node node_modules/typescript/lib/tsc.js --sourceMap',
+  ]);
+  expect(compare.env?.NODE_V8_COVERAGE).toBe('${{ runner.temp }}/conformance-v8');
 });
 
 describe('GitHub Actions coverage reports', () => {
