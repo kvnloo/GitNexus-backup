@@ -1,6 +1,7 @@
 import type { CaptureMatch, ParsedImport, ParsedTypeBinding, TypeRef } from 'gitnexus-shared';
 import type { ScopeResolutionIndexes } from '../../model/scope-resolution-indexes.js';
 import { moduleScopeIdOf } from '../../scope-resolution/scope/walkers.js';
+import { matchingGoDelimiter } from './generic-type-parameters.js';
 
 export function interpretGoImport(captures: CaptureMatch): ParsedImport | null {
   const kind = captures['@import.kind']?.text;
@@ -71,8 +72,7 @@ export function interpretGoTypeBinding(captures: CaptureMatch): ParsedTypeBindin
   return { boundName: name, rawTypeName: normalize(type), source: source ?? 'annotation' };
 }
 
-// Both spelling hooks consume the first closing bracket. Go's capture-time
-// normalization expects a single-line element, after any leading whitespace.
+// Go's capture-time normalization expects a single-line element after any leading whitespace.
 const goLineTerminators = ['\n', '\r', '\u2028', '\u2029'];
 
 function hasGoSpellingLineBreak(text: string): boolean {
@@ -80,8 +80,8 @@ function hasGoSpellingLineBreak(text: string): boolean {
 }
 
 function bracketSuffix(text: string, keyStart: number, allowEmptyKey: boolean): string | undefined {
-  const end = text.indexOf(']', keyStart);
-  if (end < 0 || (!allowEmptyKey && end === keyStart)) return undefined;
+  const end = matchingGoDelimiter(text, keyStart - 1);
+  if (text[end] !== ']' || (!allowEmptyKey && end === keyStart)) return undefined;
   const suffix = text.slice(end + 1);
   if (!suffix) return undefined;
   const element = suffix.trimStart();
@@ -93,7 +93,8 @@ function bracketSuffix(text: string, keyStart: number, allowEmptyKey: boolean): 
 
 /** `map[K]V` → `V`, trimmed. `undefined` when `text` is not a map spelling. */
 export function goMapValueType(text: string): string | undefined {
-  return text.startsWith('map[') ? bracketSuffix(text, 4, false) : undefined;
+  const head = /^map\s*\[/u.exec(text);
+  return head ? bracketSuffix(text, head[0].length, false) : undefined;
 }
 
 /** Keep the element's pointer and package spelling across an index step. */

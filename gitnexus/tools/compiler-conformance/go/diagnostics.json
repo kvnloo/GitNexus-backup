@@ -644,6 +644,22 @@
       "code": "typecheck",
       "message": "model.Item undefined (type NoItem has no field or method Item)",
       "category": "error"
+    },
+    {
+      "file": "rejected/rejected.go",
+      "line": 54,
+      "column": 65,
+      "code": "typecheck",
+      "message": "new(Name).Outer undefined (type int has no field or method Outer)",
+      "category": "error"
+    },
+    {
+      "file": "rejected/rejected.go",
+      "line": 55,
+      "column": 66,
+      "code": "typecheck",
+      "message": "cannot use value (variable of type int) as Name value in argument to Name.Outer",
+      "category": "error"
     }
   ],
   "go-selector-rejections": [

@@ -211,6 +211,7 @@ function bareConversionOwner(
   site: ReferenceSite,
   file: string,
   ctx: ConversionContext,
+  accept = nominal,
 ): Declaration {
   const start = site.lookupScope ?? site.inScope;
   const claim = lookupNameClaim(start, site.name, ctx.indexes, {
@@ -221,14 +222,14 @@ function bareConversionOwner(
   if (claim.status === 'blocked') return undefined;
   const visible = selectDeclaration(claim.bindings.map(({ def }) => def));
   if (areRedeclaredTypes(visible)) return visible;
-  const lexical = nominal(visible ?? undefined);
+  const lexical = accept(visible ?? undefined);
   if (claim.status === 'resolved' && (!lexical || claim.scope?.kind !== 'Module')) return lexical;
   const files = ctx.packages.filesFor(file);
   const selected = files && packageSelection(site.name, files, ctx.modules);
   if (areRedeclaredTypes(selected)) return selected;
   if (selected === null || (lexical && selected && lexical.nodeId !== selected.nodeId))
     return undefined;
-  return nominal(selected ?? lexical);
+  return accept(selected ?? lexical);
 }
 
 /** The call capture starts at its selector operand. Join its complete receiver
@@ -305,6 +306,76 @@ function conversionAt(
   };
 }
 
+function receiverType(def: SymbolDefinition | undefined): SymbolDefinition | undefined {
+  return def?.type === 'Struct' || def?.type === 'Class' ? def : undefined;
+}
+
+/** Establish the receiver of a builtin allocation or a method expression from its type declaration. */
+function typedSelectorReceiver(
+  site: ReferenceSite,
+  file: string,
+  ctx: ConversionContext,
+  names: ReadonlySet<string>,
+  source: { content: string },
+  offset: ReturnType<typeof createOffsetLookup>,
+): ReferenceSite | undefined {
+  const receiver = site.explicitReceiver;
+  if (site.kind !== 'call' || site.callForm !== 'member' || !receiver) return undefined;
+  const resolveType = (name: string, scope = site.inScope) => {
+    const owner = bareConversionOwner(
+      { ...site, name, inScope: scope, lookupScope: scope },
+      file,
+      ctx,
+      receiverType,
+    );
+    return owner && !areRedeclaredTypes(owner) ? owner : undefined;
+  };
+  if (receiver.name.startsWith('new')) {
+    const argument = /^new\s*\(\s*([_\p{L}][_\p{L}\p{Nd}]*)\s*,?\s*\)$/u.exec(receiver.name)?.[1];
+    if (argument) {
+      const files = ctx.packages.filesFor(file);
+      if (
+        !files ||
+        packageSelection('new', files, ctx.modules) !== undefined ||
+        lookupNameClaim(site.inScope, 'new', ctx.indexes, {
+          position: site.atRange,
+          purpose: 'value',
+        }).status !== 'absent'
+      )
+        return undefined;
+      const owner = resolveType(argument);
+      return owner && { ...site, explicitReceiver: { ...receiver, typeId: owner.nodeId } };
+    }
+  }
+  if (!names.has(receiver.name) || !site.nameRange || !site.arity) return undefined;
+  const owner = resolveType(receiver.name);
+  if (!owner) return undefined;
+  const afterName = offset(source, site.nameRange.endLine, site.nameRange.endCol);
+  const end = offset(source, site.atRange.endLine, site.atRange.endCol);
+  const firstArgument = /^\s*\(\s*([_\p{L}][_\p{L}\p{Nd}]*)\s*[,)]/u.exec(
+    source.content.slice(afterName, end),
+  )?.[1];
+  if (!firstArgument) return undefined;
+  const binding = lookupNameClaim(site.inScope, firstArgument, ctx.indexes, {
+    position: site.atRange,
+    purpose: 'value',
+  }).typeBinding;
+  if (binding?.source !== 'parameter-annotation') return undefined;
+  const spelling = binding.declaredSpelling ?? binding.rawName;
+  if (
+    spelling !== receiver.name ||
+    resolveType(spelling, binding.declaredAtScope)?.nodeId !== owner.nodeId
+  )
+    return undefined;
+  return {
+    ...site,
+    explicitReceiver: { ...receiver, typeId: owner.nodeId, addressable: false },
+    arity: site.arity - 1,
+    argumentTypes: site.argumentTypes?.slice(1),
+    argumentTypeClasses: site.argumentTypeClasses?.slice(1),
+  };
+}
+
 /** Go parses T(x) as a call until the name binds to a type. Each file keeps
  * its own conversion ranges so an outer selector uses the exact converted type. */
 export function createGoTypeConversionRefiner(
@@ -312,10 +383,9 @@ export function createGoTypeConversionRefiner(
   modules: ModuleScopes,
   fileContents: ReadonlyMap<string, string>,
 ) {
-  const nominalNames = new Set<string>();
+  const receiverNames = new Set<string>();
   for (const def of indexes.defs.byId.values()) {
-    if (def.type !== 'Class') continue;
-    nominalNames.add(goSimpleName(def));
+    if (receiverType(def)) receiverNames.add(goSimpleName(def));
   }
   const ctx = {
     indexes,
@@ -334,7 +404,7 @@ export function createGoTypeConversionRefiner(
     const source = { content: fileContents.get(file) };
     const owners = new Map<string, SymbolDefinition | null>();
     for (const site of sites) {
-      if (site.kind !== 'call' || !nominalNames.has(site.name)) continue;
+      if (site.kind !== 'call' || !receiverNames.has(site.name)) continue;
       const conversion = conversionAt(site, file, namespaceFiles, ctx, source, offset);
       if (!conversion) continue;
       replacements.set(site, conversion.reference);
@@ -342,9 +412,12 @@ export function createGoTypeConversionRefiner(
       owners.set(key, conversion.value);
       if (conversion.value) provenConversions.set(key, conversion.value);
     }
-    if (owners.size === 0) return replacements;
     for (const site of sites) {
-      const refined = convertedReceiver(site, owners);
+      const refined =
+        (owners.size > 0 ? convertedReceiver(site, owners) : undefined) ??
+        (source.content !== undefined
+          ? typedSelectorReceiver(site, file, ctx, receiverNames, source, offset)
+          : undefined);
       if (refined) replacements.set(site, refined);
     }
     return replacements;

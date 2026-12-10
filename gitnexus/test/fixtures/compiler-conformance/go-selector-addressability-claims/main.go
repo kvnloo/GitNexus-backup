@@ -37,6 +37,9 @@ local:
 }
 
 func main() {
+	if methodExpression(3) != 3 || freshPointer() != 7 {
+		panic("wrong explicit or allocated receiver")
+	}
 	row := model.Row{Ptr: &model.Item{}}
 	rows := map[string]model.Row{"k": row}
 	if mapValue(rows) != 1 || mapPointerField(rows) != 2 {
@@ -87,3 +90,6 @@ func preservedAnnotation() int {
 	item := annotated(model.Item{})
 	return item.Pointer()
 }
+
+func methodExpression(value Number) int { return Number.Own(value) }
+func freshPointer() int                 { return new(LocalItem).Pointer() }

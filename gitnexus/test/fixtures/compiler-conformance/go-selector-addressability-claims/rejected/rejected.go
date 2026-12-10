@@ -50,3 +50,6 @@ func missingShadowedField(model NoItem) int {
 	item := model.Item
 	return item.Pointer()
 }
+
+func shadowedAllocation(new func(int) int, Name int) { new(Name).Outer() }
+func wrongMethodArgument(value int)                  { Name.Outer(value) }
