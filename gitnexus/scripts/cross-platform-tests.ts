@@ -263,6 +263,7 @@ const LBUG_NATIVE = [
   'test/integration/incremental-method-integrity.test.ts',
   'test/integration/swift-incremental-on-demand.test.ts',
   'test/integration/incremental-fetch-routes.test.ts',
+  'test/integration/fetch-url-base-incremental.test.ts',
   'test/integration/query-symbol-integrity.test.ts',
   'test/integration/shape-check-value-keys-e2e.test.ts',
   'test/integration/mcp-index-generation.test.ts',
