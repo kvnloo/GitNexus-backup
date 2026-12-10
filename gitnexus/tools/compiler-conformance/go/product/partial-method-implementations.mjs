@@ -12,6 +12,16 @@ import { createWorkerPool } from '../../../../dist/core/ingestion/workers/worker
 import { runInSequence } from '../../../../test/helpers/run-in-sequence.mjs';
 import { runGoOracle } from '../go-report.mjs';
 
+function parserFor(t) {
+  const worker = new URL(
+    '../../../../dist/core/ingestion/workers/parse-worker.js',
+    import.meta.url,
+  );
+  const pool = createWorkerPool(worker, 1);
+  t.after(() => pool.terminate());
+  return pool;
+}
+
 test('a partial structure graph publishes a compiler-selected method pair only when both endpoints exist', async (t) => {
   const project = fileURLToPath(
     new URL('../../../../test/fixtures/compiler-conformance/go-runtime-dispatch/', import.meta.url),
@@ -24,12 +34,7 @@ test('a partial structure graph publishes a compiler-selected method pair only w
     path: file.replaceAll('\\', '/'),
     content: readFileSync(path.join(project, file), 'utf8'),
   }));
-  const worker = new URL(
-    '../../../../dist/core/ingestion/workers/parse-worker.js',
-    import.meta.url,
-  );
-  const pool = createWorkerPool(worker, 1);
-  t.after(() => pool.terminate());
+  const pool = parserFor(t);
 
   await runInSequence([undefined, ...pairs[0]], async (missing) => {
     const graph = createKnowledgeGraph();
@@ -46,5 +51,48 @@ test('a partial structure graph publishes a compiler-selected method pair only w
       }),
     );
     assert.deepEqual(published, missing === undefined ? pairs : []);
+  });
+});
+
+test('a cached caller without its source cannot prove a numeric conversion receiver', async (t) => {
+  const project = fileURLToPath(
+    new URL(
+      '../../../../test/fixtures/compiler-conformance/go-conversion-operands/',
+      import.meta.url,
+    ),
+  );
+  const callers = new Set(['FromImported', 'FromMaximum']);
+  const oracle = runGoOracle(project);
+  const names = new Map(oracle.declarations.map((def) => [def.id, def.name]));
+  const expected = oracle.edges
+    .filter((edge) => edge.kind === 'call' && callers.has(names.get(edge.from)))
+    .map((edge) => [names.get(edge.from), names.get(edge.to)]);
+  assert.deepEqual(expected, [
+    ['FromImported', 'Value'],
+    ['FromMaximum', 'Value'],
+  ]);
+
+  const pool = parserFor(t);
+  const files = ['ops.go', 'numeric/value.go'].map((file) => ({
+    path: file,
+    content: readFileSync(path.join(project, file), 'utf8'),
+  }));
+  const resolutionConfig = await goScopeResolver.loadResolutionConfig(project);
+  await runInSequence([false, true], async (cached) => {
+    const graph = createKnowledgeGraph();
+    const model = createSemanticModel();
+    const data = await processParsing(graph, files, model.symbols, pool);
+    const preExtractedParsedFiles = new Map(data.parsedFiles.map((file) => [file.filePath, file]));
+    const callerInputs = files.map((file) =>
+      cached && file.path === 'ops.go' ? { ...file, content: '' } : file,
+    );
+    runScopeResolution(
+      { graph, model, files: callerInputs, preExtractedParsedFiles, resolutionConfig },
+      goScopeResolver,
+    );
+    const actual = Array.from(graph.iterRelationshipsByType('CALLS'), (edge) =>
+      [edge.sourceId, edge.targetId].map((id) => graph.getNode(id)?.properties.name),
+    ).filter(([caller]) => callers.has(caller));
+    assert.deepEqual(actual, cached ? [] : expected);
   });
 });

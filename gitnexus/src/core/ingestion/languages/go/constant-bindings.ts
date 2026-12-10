@@ -59,13 +59,13 @@ interface ConstantGraph {
 function bindFileConstants(
   file: ParsedFile,
   modules: Modules,
-  evidence: GoConstantFileEvidence | undefined,
+  evidence: GoConstantFileEvidence,
   packages: GoDeclarationPackages,
   graph: ConstantGraph,
 ) {
   const facts = (file.captureSideChannel as GoConstantCaptures | undefined)?.constants;
   const siblings = packages.filesFor(file.filePath);
-  if (!facts || !evidence || !siblings) return;
+  if (!facts || !siblings) return;
   const current = new Set([file.filePath]);
   for (const { name, initializer } of facts) {
     const def = findGoPackageDeclaration(name, current, modules);
@@ -87,8 +87,8 @@ function bindConstant(
     graph.aliases.set(target.nodeId, aliases);
     return;
   }
+  // Both package lookup and a proven conversion select their owner from these modules.
   const scope = modules.get(target.filePath);
-  if (!scope) return;
   graph.typed.set(def.nodeId, {
     owner: target,
     type: { rawName: goSimpleName(target), declaredAtScope: scope.id, source: 'annotation' },

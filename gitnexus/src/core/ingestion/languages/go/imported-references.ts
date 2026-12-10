@@ -17,8 +17,7 @@ type Modules = ReadonlyMap<string, Scope>;
 function moduleScopes(files: readonly ParsedFile[], indexes: ScopeResolutionIndexes): Modules {
   const modules = new Map<string, Scope>();
   for (const file of files) {
-    const module = indexes.scopeTree.getScope(file.moduleScope);
-    if (module) modules.set(file.filePath, module);
+    modules.set(file.filePath, indexes.scopeTree.getScope(file.moduleScope));
   }
   return modules;
 }
@@ -68,11 +67,11 @@ export function refineGoImportedReferences(
   const evidence = new Map<string, GoConstantFileEvidence>();
   for (const file of parsedFiles) {
     const module = modules.get(file.filePath);
-    if (!module) continue;
     const namespaces = namespaceTargets(module, indexes);
     const conversions = new Map<string, SymbolDefinition>();
     evidence.set(file.filePath, { namespaces, conversions });
     for (const [site, converted] of refineConversions(
+      file.filePath,
       file.referenceSites,
       namespaces,
       conversions,
@@ -82,8 +81,8 @@ export function refineGoImportedReferences(
   }
   prepareGoConstantBindings(parsedFiles, modules, indexes, fileContents, evidence);
   for (const file of parsedFiles) {
-    const targets = evidence.get(file.filePath)?.namespaces;
-    if (!targets?.size) continue;
+    const targets = evidence.get(file.filePath).namespaces;
+    if (targets.size === 0) continue;
     for (const site of file.referenceSites) {
       const typed = constantReceiver(site, targets, modules, indexes);
       if (typed) replacements.set(site, typed);

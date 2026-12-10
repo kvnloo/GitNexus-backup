@@ -16,16 +16,16 @@ import { detectGoInterfaceImplementations } from './interface-impls.js';
 import { populateGoRangeBindings } from './range-binding.js';
 import { goReceiverCallSite } from './receiver-call.js';
 import { expandGoWildcardNames } from './expand-wildcards.js';
-import { goMapValueType, goQualifiedTypeLookupSpelling } from './interpret.js';
+import {
+  goIndexedElementType,
+  goPointerBaseType,
+  goQualifiedTypeLookupSpelling,
+} from './interpret.js';
 import { goIsGlobalNameFallbackPlausible } from './name-fallback-visibility.js';
 import { goIsNamespaceMemberVisible } from './namespace-member-visibility.js';
 import { resolveGoImportBinding } from './import-binding.js';
 import { captureGoWorkspaceConfig, loadGoWorkspaceConfig } from './workspace-config.js';
 import { emitMethodOwnerEdges } from '../../scope-resolution/graph-bridge/ownership.js';
-
-/** Slice `[]T` and array `[N]T` / `[...]T` → the element spelling. Hoisted —
- *  a literal inside the hook would mint a fresh RegExp per folded subscript. */
-const GO_SLICE_ELEMENT_RE = /^\[[^\]]*\]\s*(.+)$/;
 
 export const goScopeResolver: ScopeResolver = {
   language: SupportedLanguages.Go,
@@ -61,8 +61,7 @@ export const goScopeResolver: ScopeResolver = {
   // anyway — `normalizeGoTypeName` already strips them at capture. The one
   // binding that arrives decorated is the receiver self-binding, kept raw on
   // purpose for `method-owners.ts`.)
-  stripTypePreservingDecoration: (typeName) =>
-    typeName.startsWith('*') ? typeName.slice(1).trim() : undefined,
+  stripTypePreservingDecoration: goPointerBaseType,
 
   // `normalizeGoTypeName` drops the package qualifier from every binding but a
   // return type, so `models.User` and `api.User` both arrive as `User`. This
@@ -79,19 +78,8 @@ export const goScopeResolver: ScopeResolver = {
   // ambiguity that made an unanswered index step fold onto the container. The
   // element is returned STILL DECORATED (`*User`) — the index step looks it up
   // through `stripTypePreservingDecoration` above, so the pointer resolves.
-  elementTypeOf: (containerType, via) => {
-    if (via.kind !== 'index') return undefined;
-    const t = containerType.trim();
-    // `map[K]V` — a subscript yields V. Literally the same matcher
-    // `normalizeGoTypeName` uses, so the two cannot disagree on what a map
-    // spelling is.
-    const mapValue = goMapValueType(t);
-    if (mapValue !== undefined) return mapValue;
-    // Slice `[]T` and array `[N]T` / `[...]T`.
-    const sliceMatch = GO_SLICE_ELEMENT_RE.exec(t);
-    if (sliceMatch !== null) return sliceMatch[1]!.trim();
-    return undefined;
-  },
+  elementTypeOf: (containerType, via) =>
+    via.kind === 'index' ? goIndexedElementType(containerType) : undefined,
 
   buildMro: buildGoMro,
   resolveReceiverMember: resolveGoMember,

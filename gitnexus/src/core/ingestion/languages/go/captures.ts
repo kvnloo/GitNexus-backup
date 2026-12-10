@@ -11,7 +11,7 @@ import { computeGoCallArity, computeGoDeclarationArity } from './arity-metadata.
 import { recordGoConstantCaptures } from './constant-captures.js';
 import { splitGoImportStatement } from './import-decomposer.js';
 import { synthesizeGoReceiverBinding } from './receiver-binding.js';
-import { addGoTypeNameClaims } from './local-type-claims.js';
+import { addGoTypeNameClaims, goFunctionTypeNameClaims } from './local-type-claims.js';
 import { synthesizeGoTypeBindings, extractSimpleTypeNameText } from './type-binding.js';
 import { getTreeSitterBufferSize } from '../../constants.js';
 import { parseSourceSafe } from '../../../tree-sitter/safe-parse.js';
@@ -169,6 +169,8 @@ export function emitGoScopeCaptures(
           ? scopeNode
           : null;
       if (fnNode !== null) {
+        const claims = goFunctionTypeNameClaims(fnNode);
+        if (claims) grouped[claims.name] = claims;
         const receiver = synthesizeGoReceiverBinding(fnNode);
         if (receiver !== null) out.push(receiver);
       }

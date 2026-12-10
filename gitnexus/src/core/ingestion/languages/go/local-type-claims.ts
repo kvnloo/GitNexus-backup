@@ -13,6 +13,36 @@ function scopeNameClaims(scope: SyntaxNode, claims: readonly NameClaim[]): Captu
     : undefined;
 }
 
+/** Method receiver arguments declare fresh type parameters in the method's scope. */
+function receiverParameterNames(receiver: SyntaxNode): SyntaxNode[] {
+  const parameter = receiver.namedChildren.find((child) => child.type === 'parameter_declaration');
+  let type = parameter?.childForFieldName('type');
+  while (type?.type === 'pointer_type' || type?.type === 'parenthesized_type') {
+    type = type.firstNamedChild;
+  }
+  const args = type?.childForFieldName('type_arguments');
+  return (args?.namedChildren ?? [])
+    .map((arg) => arg.firstNamedChild)
+    .filter((name): name is SyntaxNode => name?.type === 'type_identifier');
+}
+
+export function goFunctionTypeNameClaims(scope: SyntaxNode): Capture | undefined {
+  const receiver = scope.childForFieldName('receiver');
+  const names = receiver
+    ? receiverParameterNames(receiver)
+    : scope
+        .childForFieldName('type_parameters')
+        ?.namedChildren.flatMap((entry) => entry.childrenForFieldName('name'));
+  if (!names) return undefined;
+  return scopeNameClaims(
+    scope,
+    names.map((node) => {
+      const { text, range } = nodeToCapture('@scope.name-claims', node);
+      return { name: text, kind: 'blocked', range, hoisted: true };
+    }),
+  );
+}
+
 /** Package aliases own their spelling throughout the package, including
  * predeclared names such as int. An alias introduces no new method owner. */
 function goPackageTypeAliasClaims(scope: SyntaxNode): Capture | undefined {
@@ -21,8 +51,7 @@ function goPackageTypeAliasClaims(scope: SyntaxNode): Capture | undefined {
     if (statement.type !== 'type_declaration') continue;
     for (const spec of statement.namedChildren) {
       if (spec.type !== 'type_alias') continue;
-      const name = spec.childForFieldName('name');
-      if (!name) continue;
+      const name = spec.childForFieldName('name')!; // Required by the type_alias grammar.
       const { text, range } = nodeToCapture('@scope.name-claims', name);
       claims.push({ name: text, kind: 'blocked', range, hoisted: true });
     }
@@ -31,11 +60,12 @@ function goPackageTypeAliasClaims(scope: SyntaxNode): Capture | undefined {
 }
 
 function localTypeName(spec: SyntaxNode): SyntaxNode | null {
-  if (spec.type !== 'type_alias') {
+  if (spec.type === 'type_spec') {
+    // Structs and interfaces already have a declaration in this scope.
     const base = spec.childForFieldName('type')?.type;
-    if (spec.type !== 'type_spec' || (base !== 'type_identifier' && base !== 'qualified_type')) {
-      return null;
-    }
+    if (base === 'struct_type' || base === 'interface_type') return null;
+  } else if (spec.type !== 'type_alias') {
+    return null;
   }
   return spec.childForFieldName('name');
 }

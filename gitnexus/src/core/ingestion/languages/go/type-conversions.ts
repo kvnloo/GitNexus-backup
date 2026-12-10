@@ -8,11 +8,7 @@ import {
 } from 'gitnexus-shared';
 import type { ScopeResolutionIndexes } from '../../model/scope-resolution-indexes.js';
 import type { WorkspaceResolutionIndex } from '../../scope-resolution/workspace-index.js';
-import {
-  bindsTypeParameter,
-  isNamespaceNameShadowed,
-  lookupNameClaim,
-} from '../../scope-resolution/scope/walkers.js';
+import { isNamespaceNameShadowed, lookupNameClaim } from '../../scope-resolution/scope/walkers.js';
 import { sourceRangeKey } from '../../utils/ast-helpers.js';
 import { indexGoDeclarationPackages, type GoDeclarationPackages } from './declaration-packages.js';
 import { goSimpleName, isExportedGoName } from './name-fallback-visibility.js';
@@ -61,9 +57,8 @@ function scanDeclaration(
 ): Declaration {
   const declarations: SymbolDefinition[] = [];
   for (const file of files) {
-    const module = modules.get(file);
-    if (!module || nameClaimsFor(module, name).some((claim) => claim.kind === 'blocked'))
-      return null;
+    const module = modules.get(file)!;
+    if (nameClaimsFor(module, name).some((claim) => claim.kind === 'blocked')) return null;
     declarations.push(...packageDeclarations(module.bindings.get(name) ?? []));
   }
   return declarations.length ? (uniqueDeclaration(declarations) ?? null) : undefined;
@@ -125,27 +120,25 @@ function conversionOwner(
 }
 
 function unshadowedInteger(
-  name: string | undefined,
+  name: string,
   scope: ScopeId,
   ctx: ConversionContext,
 ): number | undefined {
-  if (!name || !integerWidth.has(name)) return undefined;
+  const bits = integerWidth.get(name);
+  if (bits === undefined) return undefined;
   const file = ctx.indexes.scopeTree.getScope(scope)?.filePath;
   const files = file && ctx.packages.filesFor(file);
-  if (
-    !files ||
-    packageSelection(name, files, ctx.modules) !== undefined ||
-    bindsTypeParameter(scope, name, ctx.indexes)
-  )
-    return undefined;
+  if (!files || packageSelection(name, files, ctx.modules) !== undefined) return undefined;
   const claim = lookupNameClaim(scope, name, ctx.indexes, { purpose: 'type' });
-  return claim.status === 'absent' ? integerWidth.get(name) : undefined;
+  return claim.status === 'absent' ? bits : undefined;
 }
 
 function representableInteger(argument: string, type: string, bits: number): boolean | undefined {
   // Decimal integers and integral decimal floats. Other constant expressions
   // need Go's constant evaluator; no receiver type is inferred from those.
-  const decimal = /^([+-]?(?:0|[1-9]\d{0,19}))(?:\.0+)?$/u.exec(argument);
+  // Whitespace and comments can separate a unary sign from its literal.
+  const spelling = argument.replace(/^([+-])(?:\s|\/\*.*?\*\/|\/\/[^\n]*\n)+/su, '$1');
+  const decimal = /^([+-]?(?:0|[1-9]\d{0,19}))(?:\.0+)?$/u.exec(spelling);
   if (!decimal) return undefined;
   const value = BigInt(decimal[1]);
   const unsigned = type.startsWith('u') || type === 'byte';
@@ -158,8 +151,8 @@ function provesIntegerConversion(
   callText: string,
   ctx: ConversionContext,
 ): boolean {
-  const declaration = ctx.modules.get(owner.filePath);
-  if (!declaration || !owner.declaredType || site.arity !== 1) return false;
+  if (!owner.declaredType || site.arity !== 1) return false;
+  const declaration = ctx.modules.get(owner.filePath)!;
   const bits = unshadowedInteger(owner.declaredType, declaration.id, ctx);
   if (!bits) return false;
   const open = callText.indexOf('(');
@@ -193,8 +186,7 @@ function bareConversionOwner(
     purpose: 'value',
     callee: true,
   });
-  if (claim.status === 'blocked' || bindsTypeParameter(start, site.name, ctx.indexes))
-    return undefined;
+  if (claim.status === 'blocked') return undefined;
   const lexical = nominal(uniqueDeclaration(claim.bindings.map(({ def }) => def)));
   if (claim.status === 'resolved' && (!lexical || claim.scope?.kind !== 'Module')) return lexical;
   const files = ctx.packages.filesFor(file);
@@ -252,7 +244,7 @@ function conversionAt(
   const owner = conversionOwner(site, file, namespaceFiles, ctx);
   if (owner === undefined) return undefined;
   if (owner === null) {
-    if (!site.explicitReceiver) return undefined;
+    // Only a qualified name with competing declarations reaches this case.
     return {
       reference: { ...site, explicitReceiver: { ...site.explicitReceiver, typeId: null } },
       value: null,
@@ -278,9 +270,8 @@ export function createGoTypeConversionRefiner(
 ) {
   const nominalNames = new Set<string>();
   for (const def of indexes.defs.byId.values()) {
-    if (def.type !== 'Class' || !modules.has(def.filePath)) continue;
-    const name = goSimpleName(def);
-    if (name) nominalNames.add(name);
+    if (def.type !== 'Class') continue;
+    nominalNames.add(goSimpleName(def));
   }
   const ctx = {
     indexes,
@@ -289,14 +280,13 @@ export function createGoTypeConversionRefiner(
   };
   const offset = createOffsetLookup();
   return (
+    file: string,
     sites: readonly ReferenceSite[],
     namespaceFiles: ReadonlyMap<string, ReadonlySet<string>>,
-    provenConversions?: Map<string, SymbolDefinition>,
+    provenConversions: Map<string, SymbolDefinition>,
   ): ReadonlyMap<ReferenceSite, ReferenceSite> => {
     const replacements = new Map<ReferenceSite, ReferenceSite>();
-    const file = sites.length ? indexes.scopeTree.getScope(sites[0].inScope)?.filePath : undefined;
-    if (!file) return replacements;
-    const source = { content: fileContents.get(file) ?? '' };
+    const source = { content: fileContents.get(file)! };
     const owners = new Map<string, SymbolDefinition | null>();
     for (const site of sites) {
       if (site.kind !== 'call' || !nominalNames.has(site.name)) continue;
@@ -305,7 +295,7 @@ export function createGoTypeConversionRefiner(
       replacements.set(site, conversion.reference);
       const key = sourceRangeKey(site.atRange);
       owners.set(key, conversion.value);
-      if (conversion.value) provenConversions?.set(key, conversion.value);
+      if (conversion.value) provenConversions.set(key, conversion.value);
     }
     if (owners.size === 0) return replacements;
     for (const site of sites) {

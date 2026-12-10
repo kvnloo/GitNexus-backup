@@ -1,11 +1,90 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, before, it } from 'node:test';
+import { runPipelineFromRepo } from '../../../../dist/core/ingestion/pipeline.js';
+import { emitGoScopeCaptures } from '../../../../dist/core/ingestion/languages/go/captures.js';
+import { collectGoConstantCaptures } from '../../../../dist/core/ingestion/languages/go/constant-captures.js';
+import { goDerivedConstant } from '../../../../dist/core/ingestion/languages/go/constant-bindings.js';
 import { getRelationships } from '../../../../test/helpers/resolution-graph.js';
 import { analyzeFixture, type PipelineResult } from '../fixture.js';
 
 function callsFrom(result: PipelineResult, caller: string) {
   return getRelationships(result, 'CALLS').filter((edge) => edge.source === caller);
 }
+
+it('preserves package constant evidence and distinguishes imported conversions from calls', async () => {
+  const root = path.resolve(
+    import.meta.dirname,
+    '../../../../test/fixtures/compiler-conformance/go-constant-initializers',
+  );
+  let observed = false;
+  const rejectedConstants: string[] = [];
+  const result = await runPipelineFromRepo(root, () => {}, {
+    onScopeResolved({ parsedFiles, indexes }) {
+      for (const file of parsedFiles) {
+        const source = readFileSync(path.join(root, file.filePath), 'utf8');
+        const captures = emitGoScopeCaptures(source, file.filePath);
+        const facts = collectGoConstantCaptures(file.filePath);
+        assert.deepEqual(facts, file.captureSideChannel, file.filePath);
+        if (file.filePath === 'measure/levels.go') {
+          assert.ok(facts);
+          const grouped = facts.constants.find(({ name }) => name === 'WithBlank');
+          assert.deepEqual(grouped?.initializer, { kind: 'alias', name: 'Negative' });
+          assert.ok(!facts.constants.some(({ name }) => name === '_'));
+        }
+        if (file.filePath.startsWith('zrejected/')) {
+          for (const def of file.localDefs.filter((def) => def.type === 'Const')) {
+            assert.equal(goDerivedConstant(indexes, def), undefined, def.nodeId);
+            rejectedConstants.push(def.qualifiedName);
+          }
+        }
+        if (file.filePath === 'zrejected/levels.go') {
+          const bindings = captures.filter(
+            (match) => match['@type-binding.member-access'] || match['@type-binding.make'],
+          );
+          assert.deepEqual(
+            bindings.map((match) => match['@type-binding.name'].text),
+            ['x'],
+          );
+        }
+        if (file.filePath !== 'use/levels.go') continue;
+        const selected = file.referenceSites.filter(
+          (site) => site.name === 'Level' && site.callForm === 'member' && site.arity === 1,
+        );
+        assert.deepEqual(
+          selected.map((site) => [site.explicitReceiver?.name, site.kind]),
+          [
+            ['unit', 'type-reference'],
+            ['unit', 'type-reference'],
+            ['relay', 'call'],
+          ],
+        );
+        const constructor = captures.find(
+          (match) =>
+            match['@type-binding.constructor'] && match['@type-binding.name']?.text === 'boxed',
+        );
+        assert.equal(constructor?.['@type-binding.type']?.text, 'unit.Box');
+        assert.ok(
+          !captures.some(
+            (match) =>
+              match['@type-binding.member-access'] && match['@type-binding.name']?.text === 'item',
+          ),
+        );
+        observed = true;
+      }
+    },
+  });
+  assert.ok(result.usedWorkerPool && observed);
+  assert.deepEqual(rejectedConstants.sort(), [
+    'Duplicate',
+    'Duplicate',
+    'Hidden',
+    'Left',
+    'Missing',
+    'TooLow',
+  ]);
+});
 
 describe('Go test-package visibility across all resolution confidence tiers', () => {
   let result: PipelineResult;

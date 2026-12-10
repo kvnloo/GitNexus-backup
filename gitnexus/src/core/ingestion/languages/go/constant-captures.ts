@@ -17,15 +17,6 @@ export interface GoConstantCaptures {
 // Scope extraction and side-channel collection are synchronous on each worker.
 let latest: { file: string; facts: GoConstantCaptures } | undefined;
 
-const constantLiterals = new Set([
-  'int_literal',
-  'float_literal',
-  'imaginary_literal',
-  'rune_literal',
-  'interpreted_string_literal',
-  'raw_string_literal',
-]);
-
 function constantName(node: SyntaxNode, kind: 'type' | 'alias'): ConstantInitializer | undefined {
   if (node.type === 'identifier' || node.type === 'type_identifier')
     return { kind, name: node.text };
@@ -43,11 +34,7 @@ function constantName(node: SyntaxNode, kind: 'type' | 'alias'): ConstantInitial
 
 function constantInitializer(node: SyntaxNode): ConstantInitializer | undefined {
   if (node.type !== 'call_expression') return constantName(node, 'alias');
-  const args = node
-    .childForFieldName('arguments')
-    ?.namedChildren.filter((arg) => arg.type !== 'comment');
-  const argument = args?.length === 1 ? args[0] : undefined;
-  if (!argument || !constantLiterals.has(argument.type)) return undefined;
+  // The conversion refiner proves the callee, arity and operand at this exact range.
   return { kind: 'conversion', range: sourceRangeKey(syntheticCapture('', node, '').range) };
 }
 

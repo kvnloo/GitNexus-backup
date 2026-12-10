@@ -15,7 +15,7 @@ export function namespaceTargets(
   indexes: ScopeResolutionIndexes,
 ): Map<string, Set<string>> {
   const targets = new Map<string, Set<string>>();
-  for (const edge of indexes.imports.edgesAt(module.id) ?? []) {
+  for (const edge of indexes.imports.edgesAt(module.id)) {
     if (edge.kind !== 'namespace') continue;
     const files = targets.get(edge.localName) ?? new Set<string>();
     for (const file of importEdgeFiles(edge, indexes.imports)) files.add(file);
@@ -36,12 +36,12 @@ function declaredPackageValue(
   const derived = def.type === 'Const' ? goDerivedConstant(indexes, def) : undefined;
   if (derived) return derived.type;
   const module = modules.get(def.filePath);
-  const type = module?.typeBindings.get(member);
+  const type = module.typeBindings.get(member);
   if (!type) return undefined;
   // A mirrored import cannot supply the type of an untyped local constant.
   if (
     def.type === 'Const' &&
-    (type.source !== 'annotation' || type.declaredAtScope !== module?.id)
+    (type.source !== 'annotation' || type.declaredAtScope !== module.id)
   ) {
     return undefined;
   }
@@ -77,10 +77,9 @@ function bindPackageVariableAliases(
 
 function mirrorImportedBindings(
   importer: Scope,
-  source: Scope | undefined,
+  source: Scope,
   indexes: ScopeResolutionIndexes,
 ): void {
-  if (!source) return;
   for (const [name, ref] of source.typeBindings) {
     if (!/^[A-Z]/.test(name) || importer.typeBindings.has(name)) continue;
     const terminal = followChainPostFinalize(ref, source.id, indexes);
@@ -109,8 +108,6 @@ export function mirrorGoNamespaceTypeBindings(
 
   for (const parsed of parsedFiles) {
     const importerModule = moduleScopeByFile.get(parsed.filePath);
-    if (importerModule === undefined) continue;
-
     const nsTargets = namespaceTargets(importerModule, indexes);
     for (const scope of parsed.scopes) {
       bindPackageVariableAliases(scope, nsTargets, moduleScopeByFile, indexes);

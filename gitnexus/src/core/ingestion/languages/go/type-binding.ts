@@ -87,7 +87,7 @@ export function synthesizeGoTypeBindings(rootNode: SyntaxNode): CaptureMatch[] {
     if (lhsIds.length === 1 && rhsExprs.length === 1) {
       const lhsId = lhsIds[0];
       const rhsExpr = rhsExprs[0];
-      if (lhsId !== undefined && rhsExpr !== undefined && lhsId.text !== '_') {
+      if (lhsId.text !== '_') {
         const dotted = extractSelectorChainText(rhsExpr);
         if (dotted !== null) {
           out.push({
@@ -284,26 +284,21 @@ export function extractSimpleTypeNameText(node: SyntaxNode): string {
 
 /** Preserve `pkg.Type` qualifiers for var-spec constructors so scope resolution keeps `declaredSpelling`. */
 function extractConstructorTypeText(node: SyntaxNode): string {
-  if (node.type === 'generic_type') {
-    const base = node.childForFieldName('type');
-    return base === null ? node.text : extractConstructorTypeText(base);
-  }
-  return node.text.trim();
+  // Of the composite literal types, only generic_type carries a separate base type.
+  return (node.childForFieldName('type') ?? node).text.trim();
 }
 
 /** Extract a whitespace-free `base.field[.field...]` chain from a pure selector_expression. */
 function extractSelectorChainText(node: SyntaxNode): string | null {
   if (node.type !== 'selector_expression') return null;
   const parts: string[] = [];
-  let cursor: SyntaxNode | null = node;
-  while (cursor !== null && cursor.type === 'selector_expression') {
-    const field = cursor.childForFieldName('field');
-    const operand = cursor.childForFieldName('operand');
-    if (field === null || operand === null) return null;
-    parts.push(field.text);
-    cursor = operand;
+  let cursor = node;
+  while (cursor.type === 'selector_expression') {
+    // Both fields are required by the Go selector grammar.
+    parts.push(cursor.childForFieldName('field').text);
+    cursor = cursor.childForFieldName('operand');
   }
-  if (cursor?.type !== 'identifier') return null;
+  if (cursor.type !== 'identifier') return null;
   parts.push(cursor.text);
   parts.reverse();
   return parts.join('.');

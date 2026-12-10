@@ -504,6 +504,20 @@ const valueMethodsByResolution = new WeakMap<
   ScopeResolutionIndexes['defs'],
   DetectionIndexes['valueMethodsByStructId']
 >();
+const embeddedParentsByResolution = new WeakMap<
+  ScopeResolutionIndexes['defs'],
+  DetectionIndexes['parentStructIdsByStructId']
+>();
+
+/** Selecting a promoted field through an embedded pointer dereferences it. */
+export function goEmbedsPointer(
+  scopes: ScopeResolutionIndexes,
+  ownerId: string,
+  parentId: string,
+): boolean {
+  const parents = embeddedParentsByResolution.get(scopes.defs)?.get(ownerId);
+  return parents?.some((parent) => parent.structId === parentId && parent.asPointer) === true;
+}
 
 /** A value can call a promoted pointer method when an embedded pointer supplied it. */
 export function goValueMethodSetContains(
@@ -523,6 +537,7 @@ function detectGoInterfaceImplementationsFromIndexes(
   indexes: DetectionIndexes,
 ): StructuralImplementationResult {
   valueMethodsByResolution.set(indexes.scopeIndexes.defs, indexes.valueMethodsByStructId);
+  embeddedParentsByResolution.set(indexes.scopeIndexes.defs, indexes.parentStructIdsByStructId);
   const implementations = new Map<string, GoStructuralImplementor[]>();
   const methodImplementations = new Map<SymbolDefinition, Set<SymbolDefinition>>();
   const undecided: UndecidedSatisfaction[] = [];

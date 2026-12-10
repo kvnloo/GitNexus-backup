@@ -83,6 +83,19 @@ export function goMapValueType(text: string): string | undefined {
   return match === null ? undefined : match[1].trim();
 }
 
+const GO_SLICE_ELEMENT_RE = /^\[[^\]]*\]\s*(.+)$/;
+
+/** Keep the element's pointer and package spelling across an index step. */
+export function goIndexedElementType(text: string): string | undefined {
+  const spelling = text.trim();
+  return goMapValueType(spelling) ?? GO_SLICE_ELEMENT_RE.exec(spelling)?.[1].trim();
+}
+
+/** A selector can dereference one pointer to its named base. */
+export function goPointerBaseType(spelling: string): string | undefined {
+  return spelling.startsWith('*') ? spelling.slice(1).trim() : undefined;
+}
+
 export function normalizeGoTypeName(text: string): string {
   let t = text.trim();
   t = stripGoOuterTypePrefixes(t);
@@ -145,13 +158,13 @@ const GO_QUALIFIED_TYPE_NAME_RE = /^[\p{L}_][\p{L}\p{Nd}_]*\.[\p{L}_][\p{L}\p{Nd
  */
 export function goQualifiedTypeLookupSpelling(typeRef: TypeRef, scopes?: ScopeResolutionIndexes) {
   // Field names do not shadow the package qualifier in their own type.
-  if (
-    scopes &&
-    typeRef.source === 'annotation' &&
-    GO_QUALIFIED_TYPE_NAME_RE.test(typeRef.rawName)
-  ) {
-    const scope = moduleScopeIdOf(typeRef.declaredAtScope, scopes);
-    if (scope) return { spelling: typeRef.rawName, scope };
+  if (scopes && typeRef.source === 'annotation') {
+    // An index step preserves the pointer on its element type (e.g. *pkg.Row).
+    const spelling = goPointerBaseType(typeRef.rawName) ?? typeRef.rawName;
+    if (GO_QUALIFIED_TYPE_NAME_RE.test(spelling)) {
+      const scope = moduleScopeIdOf(typeRef.declaredAtScope, scopes);
+      if (scope) return { spelling, scope };
+    }
   }
   const written = typeRef.declaredSpelling;
   // No `.` in the written type means no qualifier to recover; most bindings
