@@ -15,7 +15,7 @@ export function namespaceTargets(
   indexes: ScopeResolutionIndexes,
 ): Map<string, Set<string>> {
   const targets = new Map<string, Set<string>>();
-  for (const edge of indexes.imports.edgesAt(module.id)) {
+  for (const edge of indexes.imports.statementsAt(module.id) ?? []) {
     if (edge.kind !== 'namespace') continue;
     const files = targets.get(edge.localName) ?? new Set<string>();
     for (const file of importEdgeFiles(edge, indexes.imports)) files.add(file);
