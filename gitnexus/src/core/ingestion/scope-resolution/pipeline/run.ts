@@ -640,9 +640,9 @@ function emitStructuralMethodImplementations(
   nodeLookup: ReturnType<typeof buildGraphNodeLookup>,
   matches: ReadonlyMap<SymbolDefinition, ReadonlySet<SymbolDefinition>> | undefined,
 ): void {
-  for (const [method, contracts] of matches ?? []) {
+  matches?.forEach((contracts, method) => {
     const sourceId = resolveDefGraphId(method.filePath, method, nodeLookup);
-    if (!sourceId) continue;
+    if (!sourceId) return;
     for (const contract of contracts) {
       const targetId = resolveDefGraphId(contract.filePath, contract, nodeLookup);
       if (!targetId) continue;
@@ -655,7 +655,7 @@ function emitStructuralMethodImplementations(
         reason: '',
       });
     }
-  }
+  });
 }
 
 /**
