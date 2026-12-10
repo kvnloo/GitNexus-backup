@@ -13,6 +13,7 @@ import { runPipelineFromRepo } from '../../../../dist/core/ingestion/pipeline.js
 import { getProvider } from '../../../../dist/core/ingestion/languages/index.js';
 import { loadParser, loadLanguage } from '../../../../dist/core/tree-sitter/parser-loader.js';
 import { parseFilesWithWorkers } from '../../../../test/helpers/worker-parse.js';
+import { bundledParseWorker } from '../../bundled-worker.mjs';
 
 const fixtures = path.resolve(import.meta.dirname, '../../../../test/fixtures');
 const compiler = path.join(fixtures, 'compiler-conformance');
@@ -25,7 +26,7 @@ test('Java worker registers canonical package and nested class names', async () 
       path: name.replaceAll(path.sep, '/'),
       content: readFileSync(path.join(root, name), 'utf8'),
     }));
-  const { model } = await parseFilesWithWorkers(files);
+  const { model } = await parseFilesWithWorkers(files, { workerUrl: bundledParseWorker });
   for (const name of ['example.models.Outer.Inner', 'com.example.models.Config']) {
     assert.deepEqual(
       model.types.lookupClassByQualifiedName(name).map((type) => type.qualifiedName),

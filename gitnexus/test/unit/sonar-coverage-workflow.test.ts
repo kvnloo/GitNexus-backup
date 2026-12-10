@@ -462,7 +462,7 @@ it('records conformance coverage from the packaged worker with source maps', () 
   const compare = namedStep(steps, 'Compare fixture declarations with GitNexus');
   const evidence = namedStep(steps, 'Record conformance source coverage');
   expect(setup?.env?.GITNEXUS_BUILD_SOURCE_MAPS).toBe('1');
-  expect(steps.indexOf(setup!)).toBeLessThan(steps.indexOf(compare));
+  expect(steps.slice(0, steps.indexOf(compare))).toContain(setup);
   expect(steps.indexOf(compare)).toBeLessThan(steps.indexOf(evidence));
   const commands = steps.map((step) => step.run ?? '').join('\n');
   expect(commands).not.toMatch(/\b(?:mv|rm|unlink)\s+[^\n]*parse-worker\.bundled\.js/u);

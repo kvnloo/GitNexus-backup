@@ -33,6 +33,10 @@ const changed = new Set(
 const bundle = pathToFileURL(
   path.resolve('dist/core/ingestion/workers/parse-worker.bundled.js'),
 ).href;
+const fallbackWorkers = [
+  new URL('parse-worker.js', bundle).href,
+  pathToFileURL(path.resolve('src/core/ingestion/workers/parse-worker.ts')).href,
+];
 const scripts = new Map(
   Array.from(changed, (source) => [
     pathToFileURL(path.resolve('dist', source.slice(4, -3) + '.js')).href,
@@ -54,13 +58,20 @@ function collectScripts(directory) {
   for (const file of readdirSync(directory)) {
     if (!file.endsWith('.json')) continue;
     const { result } = JSON.parse(readFileSync(path.join(directory, file), 'utf8'));
-    const ranBundle = result.some(
-      (script) => script.url === bundle && script.functions[0]?.ranges[0]?.count > 0,
-    );
-    if (ranBundle && /-[1-9]\d*\.json$/u.test(file)) workerCount++;
+    if (/-[1-9]\d*\.json$/u.test(file) && ranBundledWorker(result)) workerCount++;
     result.forEach(recordScript);
   }
   return workerCount;
+}
+
+function ranBundledWorker(scriptsInThread) {
+  const executed = new Set(
+    scriptsInThread.filter((script) => script.functions[0]?.ranges[0]?.count > 0).map((s) => s.url),
+  );
+  const fallback = fallbackWorkers.find((url) => executed.has(url));
+  if (requireBundle && fallback)
+    throw new Error(`Worker thread executed an unbundled parse worker: ${fallback}`);
+  return executed.has(bundle);
 }
 
 function sourceMapFor(compiled, code) {

@@ -230,6 +230,14 @@ it('maps the standalone and bundled worker branches following a rewritten import
   expect(outcomes.get(body.indexOf('10'))).toBe(true);
   expect(outcomes.get(body.indexOf('20'))).toBe(true);
   expect(outcomes.get(body.indexOf('30'))).toBe(false);
+  const fallback = 'dist/core/ingestion/workers/parse-worker.js';
+  write('gitnexus/' + fallback, "import '../../../worker.mjs';");
+  runWorker(bundled, 'mixed');
+  runWorker(fallback, 'mixed');
+  expect(produce('mixed')).toMatchObject({
+    status: 1,
+    stderr: expect.stringContaining('Worker thread executed an unbundled parse worker'),
+  });
   const modulePath = path.join(project, compiled);
   writeFileSync(modulePath, '// shifted generated offsets\n' + readFileSync(modulePath, 'utf8'));
   expect(produce('raw')).toMatchObject({
