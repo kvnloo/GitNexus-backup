@@ -71,24 +71,43 @@ export function interpretGoTypeBinding(captures: CaptureMatch): ParsedTypeBindin
   return { boundName: name, rawTypeName: normalize(type), source: source ?? 'annotation' };
 }
 
-/** Shallow `map[K]V` spelling match — the key is anything up to the first `]`,
- *  so a nested map key (`map[map[a]b]V`) is deliberately NOT recognised. Held
- *  in one place so the capture-side normalizers and the resolver's element-type
- *  hook cannot drift on what counts as a map spelling. */
-const GO_MAP_VALUE_RE = /^map\[[^\]]+\]\s*(.+)$/;
+// Both spelling hooks consume the first closing bracket. Go's capture-time
+// normalization expects a single-line element, after any leading whitespace.
+const goLineTerminators = ['\n', '\r', '\u2028', '\u2029'];
+
+function hasGoSpellingLineBreak(text: string): boolean {
+  return goLineTerminators.some((lineBreak) => text.includes(lineBreak));
+}
+
+function bracketSuffix(text: string, keyStart: number, allowEmptyKey: boolean): string | undefined {
+  const end = text.indexOf(']', keyStart);
+  if (end < 0 || (!allowEmptyKey && end === keyStart)) return undefined;
+  const suffix = text.slice(end + 1);
+  if (!suffix) return undefined;
+  const element = suffix.trimStart();
+  // The direct map hook historically returns an empty element for a trailing
+  // horizontal space. A bare closing bracket (or final line break) has no value.
+  if (!element) return goLineTerminators.some((mark) => suffix.endsWith(mark)) ? undefined : '';
+  return hasGoSpellingLineBreak(element) ? undefined : element.trimEnd();
+}
 
 /** `map[K]V` → `V`, trimmed. `undefined` when `text` is not a map spelling. */
 export function goMapValueType(text: string): string | undefined {
-  const match = GO_MAP_VALUE_RE.exec(text);
-  return match === null ? undefined : match[1].trim();
+  return text.startsWith('map[') ? bracketSuffix(text, 4, false) : undefined;
 }
-
-const GO_SLICE_ELEMENT_RE = /^\[[^\]]*\]\s*(.+)$/;
 
 /** Keep the element's pointer and package spelling across an index step. */
 export function goIndexedElementType(text: string): string | undefined {
   const spelling = text.trim();
-  return goMapValueType(spelling) ?? GO_SLICE_ELEMENT_RE.exec(spelling)?.[1].trim();
+  return spelling.startsWith('[') ? bracketSuffix(spelling, 1, true) : goMapValueType(spelling);
+}
+
+function goFunctionResult(text: string): string {
+  if (!text.startsWith('func(')) return text;
+  const end = text.indexOf(')', 5);
+  if (end < 0) return text;
+  const result = text.slice(end + 1).trimStart();
+  return hasGoSpellingLineBreak(result) ? text : result.trimEnd();
 }
 
 /** A selector can dereference one pointer to its named base. */
@@ -102,10 +121,7 @@ export function normalizeGoTypeName(text: string): string {
   const mapValue = goMapValueType(t);
   if (mapValue !== undefined) t = mapValue;
   t = stripGoOuterTypePrefixes(t.replace(/^(?:<-)?chan(?:<-)?\s+/, ''));
-  if (t.startsWith('func(')) {
-    const retMatch = t.match(/^func\([^)]*\)\s*(.*)$/);
-    if (retMatch) t = retMatch[1].trim();
-  }
+  t = goFunctionResult(t);
   const dot = t.lastIndexOf('.');
   if (dot !== -1) t = t.slice(dot + 1);
   const bracket = t.indexOf('[');
@@ -131,10 +147,7 @@ export function normalizeGoReturnType(text: string): string {
   const mapValue = goMapValueType(t);
   if (mapValue !== undefined) t = mapValue;
   t = stripGoOuterTypePrefixes(t.replace(/^(?:<-)?chan(?:<-)?\s+/, ''));
-  if (t.startsWith('func(')) {
-    const retMatch = t.match(/^func\([^)]*\)\s*(.*)$/);
-    if (retMatch) t = retMatch[1].trim();
-  }
+  t = goFunctionResult(t);
   // Preserve dotted qualified names for cross-package resolution.
   const bracket = t.indexOf('[');
   if (bracket !== -1) t = t.slice(0, bracket);

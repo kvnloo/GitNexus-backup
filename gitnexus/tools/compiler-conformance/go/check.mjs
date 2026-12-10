@@ -283,9 +283,18 @@ export async function compareGoProject(projectDir, options = {}) {
 
   const projectName = path.basename(projectDir);
   const oracle = runGoOracle(projectDir, { includeTests: true });
+  // Some Go releases give the same diagnostic at the same site with a more
+  // detailed message. Each fixture pins the exact native spellings it observed.
+  const pinned = expectedDiagnostics.map((entry, index) => {
+    const actual = oracle.diagnostics[index]?.message;
+    if (Array.isArray(entry.message) && entry.message.includes(actual)) {
+      return { ...entry, message: actual };
+    }
+    return entry;
+  });
   assert.deepEqual(
     oracle.diagnostics,
-    expectedDiagnostics,
+    pinned,
     `Unexpected Go compiler diagnostics in ${projectName}`,
   );
 
