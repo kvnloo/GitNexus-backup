@@ -37,7 +37,9 @@ export function rewriteSharedImports(file, specifier, sourceMaps) {
     return match.slice(0, start) + specifier + quote;
   });
   if (!starts.length) return false;
-  if (sourceMaps && file.endsWith('.js'))
+  // The compiler links a map from the last line of each mapped output.
+  const emitted = original.trimEnd();
+  if (sourceMaps && emitted.startsWith('//# sourceMappingURL=', emitted.lastIndexOf('\n') + 1))
     rewriteMap(file, original, updated, starts, specifier.length);
   writeFileSync(file, updated);
   return true;

@@ -13,8 +13,10 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { decode } from '@jridgewell/sourcemap-codec';
 import { load } from 'js-yaml';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { rewriteSharedImports } from '../../scripts/rewrite-shared-imports.js';
 
 const root = path.resolve(__dirname, '../../..');
 const script = path.join(root, '.github/scripts/changed-coverage.cjs');
@@ -128,6 +130,34 @@ it('omits conformance coverage for compiled files whose imports were rewritten a
   expect(result.stderr).toBe('');
   expect(result.status).toBe(0);
   expect(readFileSync(path.join(cwd, 'gitnexus/source-coverage.json'), 'utf8')).toBe('{}\n');
+});
+
+it('preserves declaration map coordinates after rewriting a shared import', () => {
+  const declaration = "export type { Fixture } from 'gitnexus-shared';";
+  write('fixture.ts', declaration);
+  write('shared.d.ts', "declare module 'gitnexus-shared' { export interface Fixture {} }");
+  write(
+    'tsconfig.json',
+    JSON.stringify({
+      compilerOptions: {
+        declaration: true,
+        declarationMap: true,
+        emitDeclarationOnly: true,
+        outDir: 'dist',
+        types: [],
+      },
+      files: ['fixture.ts', 'shared.d.ts'],
+    }),
+  );
+  const tsc = path.join(root, 'gitnexus/node_modules/typescript/lib/tsc.js');
+  execFileSync(process.execPath, [tsc, '-p', 'tsconfig.json'], { cwd });
+  const file = path.join(cwd, 'dist/fixture.d.ts');
+  const target = './_shared/index.js';
+  rewriteSharedImports(file, target, true);
+  const emitted = readFileSync(file, 'utf8').split('\n')[0];
+  expect(emitted).toBe(declaration.replace('gitnexus-shared', target));
+  const map = JSON.parse(readFileSync(file + '.map', 'utf8'));
+  expect(decode(map.mappings)[0].at(-1)).toEqual([emitted.length, 0, 0, declaration.length]);
 });
 
 it('maps the standalone and bundled worker branches following a rewritten import', async () => {
