@@ -488,6 +488,75 @@ test('preserves imported type identity when a method signature is only partly kn
   }
 });
 
+test('recovers instantiated method signatures when external types are unavailable', (t) => {
+  const dependency = 'example.org/api';
+  const module = 'example.org/substitution';
+  const header = `package checks\nimport api "${dependency}"\n`;
+  const signature = (param, box, token = 'Token') =>
+    `Use(${param}, struct{ Key ${param}; Tag api.${token} }, ...${param}) api.Box[[]${box}]`;
+  const method = (receiver, sig) => `func (${receiver}) ${sig} { panic(0) }\n`;
+  const dir = makeTempProject({
+    'go.mod': `module ${module}\ngo 1.21\n`,
+    'checks.go':
+      header +
+      `type Item int\ntype Sink[T any] interface { ${signature('T', 'T')} }\nvar _ Sink[Item]\n` +
+      'type Plain struct{}\n' +
+      method('Plain', signature('Item', 'Item')) +
+      'type Reader[R any] struct{}\n' +
+      method('*Reader[S]', signature('S', 'S')) +
+      'type Promoted struct{ *Reader[Item] }\n' +
+      'type WrongBox struct{}\n' +
+      method('WrongBox', signature('Item', 'int')) +
+      'type WrongTag struct{}\n' +
+      method('WrongTag', signature('Item', 'Item', 'Other')),
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const report = runGoOracle(dir);
+  assert.ok(report.diagnostics.some((d) => d.code === 'go-list' && d.message.includes(dependency)));
+  const declarations = new Map(report.declarations.map((d) => [d.id, d]));
+  const edges = report.heritage.filter((e) => e.kind === 'IMPLEMENTS');
+  assert.deepEqual(
+    sortedImplementationPairKeys(
+      edges.map((e) => [declarations.get(e.from).name, declarations.get(e.to).name]),
+    ),
+    ['Plain.Sink', 'Promoted.Sink'],
+  );
+  const methodPairs = report.methodImpls.map((e) => {
+    const from = declarations.get(e.from);
+    const to = declarations.get(e.to);
+    assert.equal(to.ownerId, e.interfaceId);
+    assert.equal(from.name, 'Use');
+    assert.equal(to.name, 'Use');
+    return [declarations.get(e.structId).name, from.ownerName, to.ownerName];
+  });
+  assert.deepEqual(sortedImplementationPairKeys(methodPairs), [
+    'Plain.Plain.Sink',
+    'Promoted.Reader.Sink',
+  ]);
+
+  writeSources(dir, {
+    'go.mod': `module ${module}\ngo 1.21\nrequire ${dependency} v0.0.0\nreplace ${dependency} => ./dep\n`,
+    'dep/go.mod': `module ${dependency}\ngo 1.21\n`,
+    'dep/api.go':
+      'package api\ntype Token struct{}\ntype Other struct{}\ntype Box[T any] struct{}\n',
+    'proof.go': 'package checks\nvar _ Sink[Item] = Plain{}\nvar _ Sink[Item] = Promoted{}\n',
+  });
+  const accepted = goCommand(dir, 'build', '.');
+  assert.equal(accepted.status, 0, accepted.stderr);
+  writeSources(dir, {
+    'reject.go': 'package checks\nvar _ Sink[Item] = WrongBox{}\nvar _ Sink[Item] = WrongTag{}\n',
+  });
+  const rejected = goCommand(dir, 'build', '.');
+  assert.equal(rejected.status, 1, rejected.stderr);
+  for (const owner of ['WrongBox', 'WrongTag']) {
+    assert.match(
+      rejected.stderr,
+      new RegExp(`cannot use ${owner}\\{\\}.*wrong type for method Use`),
+    );
+  }
+});
+
 test('distinguishes array lengths and nested anonymous structs/interfaces with invalid external types', (t) => {
   const dir = makeTempProject({
     'go.mod': 'module example.com/extnested\n\ngo 1.21\n',

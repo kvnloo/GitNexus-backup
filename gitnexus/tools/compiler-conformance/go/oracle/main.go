@@ -2080,6 +2080,7 @@ func canonicalArrayLength(info *types.Info, lenExpr ast.Expr) (string, bool) {
 type invalidSigCtx struct {
 	info             *types.Info
 	pkg              *types.Package
+	instancePkg      *types.Package
 	lookupScope      *types.Scope
 	imports          map[string]string
 	hasUnresolvedDot bool
@@ -2221,19 +2222,39 @@ func resolvedSelectorTypeName(ctx invalidSigCtx, e *ast.SelectorExpr) (string, b
 	return impPath + "." + e.Sel.Name, true
 }
 
+func checkedSignatureType(fset *token.FileSet, ctx invalidSigCtx, expr ast.Expr) types.TypeAndValue {
+	tv := ctx.info.Types[expr]
+	if tv.Type == nil {
+		if ctx.hasUnresolvedDot {
+			return tv
+		}
+	} else if ctx.instancePkg == nil || typeContainsInvalid(tv.Type) {
+		return tv
+	}
+	// An unavailable generic base can leave its arguments unchecked. Resolve
+	// those fragments in their declaring scope, with any receiver arguments bound.
+	pkg, pos := ctx.pkg, expr.Pos()
+	if ctx.instancePkg != nil {
+		pkg, pos = ctx.instancePkg, token.NoPos
+	}
+	checked := &types.Info{Types: make(map[ast.Expr]types.TypeAndValue)}
+	if types.CheckExpr(fset, pkg, pos, expr, checked) != nil {
+		return types.TypeAndValue{}
+	}
+	return checked.Types[expr]
+}
+
 func (w *workspace) canonicalTypeExpr(ctx invalidSigCtx, expr ast.Expr) (string, bool) {
 	if expr == nil {
 		return "", false
 	}
-	tv := ctx.info.Types[expr]
-	if tv.Type == nil && !ctx.hasUnresolvedDot {
-		// An unavailable generic base can leave its arguments unchecked. Let
-		// the compiler resolve their real imports and types in the original scope.
-		checked := &types.Info{Types: make(map[ast.Expr]types.TypeAndValue)}
-		if types.CheckExpr(w.fset, ctx.pkg, expr.Pos(), expr, checked) == nil {
-			tv = checked.Types[expr]
-		}
+	// go/types records ...T as []T inside a signature. An ellipsis has no
+	// standalone type to recheck, and its variadic marker is significant.
+	if e, ok := expr.(*ast.Ellipsis); ok {
+		inner, ok := w.canonicalTypeExpr(ctx, e.Elt)
+		return "..." + inner, ok
 	}
+	tv := checkedSignatureType(w.fset, ctx, expr)
 	if tv.IsType() && !typeContainsInvalid(tv.Type) {
 		return ctx.knownTypes.key(tv.Type), true
 	}
@@ -2259,9 +2280,6 @@ func (w *workspace) canonicalTypeExpr(ctx invalidSigCtx, expr ast.Expr) (string,
 		}
 		sig, ok = w.appendFieldListSignature(sig, "R:", e.Results, ctx)
 		return fmt.Sprintf("func%q", sig), ok
-	case *ast.Ellipsis:
-		inner, ok := w.canonicalTypeExpr(ctx, e.Elt)
-		return "..." + inner, ok
 	case *ast.MapType:
 		k, ok1 := w.canonicalTypeExpr(ctx, e.Key)
 		v, ok2 := w.canonicalTypeExpr(ctx, e.Value)
@@ -2336,8 +2354,56 @@ func (w *workspace) appendFieldListSignature(
 	return sig, true
 }
 
-func (w *workspace) canonicalInvalidSignature(pos token.Pos, known *signatureTypes) ([]string, bool) {
-	fi, ok := w.funcAstByPos[pos]
+// Recheck the declaration's type expressions with the bindings of the selected
+// method. This also handles promoted methods and arguments erased by go/types.
+func methodInstancePackage(method *types.Func, fi funcAstInfo) *types.Package {
+	recv := method.Signature().Recv()
+	if method == method.Origin() || recv == nil {
+		return nil
+	}
+	rt := types.Unalias(recv.Type())
+	if ptr, ok := rt.(*types.Pointer); ok {
+		rt = types.Unalias(ptr.Elem())
+	}
+	named, ok := rt.(*types.Named)
+	if !ok || named.TypeArgs().Len() == 0 {
+		return nil
+	}
+	// A concrete method can rename its receiver parameters. Interface methods
+	// use the type parameters of the declaring interface.
+	params := method.Origin().Signature().RecvTypeParams()
+	if params.Len() == 0 {
+		params = named.TypeParams()
+	}
+	args := named.TypeArgs()
+	if params.Len() != args.Len() {
+		return nil
+	}
+	pkg := types.NewPackage(fi.unit.pkg.Path(), fi.unit.pkg.Name())
+	for i := 0; i < params.Len(); i++ {
+		param := params.At(i).Obj()
+		pkg.Scope().Insert(types.NewTypeName(param.Pos(), pkg, param.Name(), args.At(i)))
+	}
+	source := fi.unit.info.Scopes[fi.file]
+	if source == nil {
+		source = fi.unit.pkg.Scope()
+	}
+	// Copy the objects visible in this file. Scope.Insert keeps receiver
+	// parameters in scope when a package declaration has the same spelling.
+	for node := range ast.Preorder(fi.ftype) {
+		id, ok := node.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		if _, obj := source.LookupParent(id.Name, id.Pos()); obj != nil {
+			pkg.Scope().Insert(obj)
+		}
+	}
+	return pkg
+}
+
+func (w *workspace) canonicalInvalidSignature(method *types.Func, known *signatureTypes) ([]string, bool) {
+	fi, ok := w.funcAstByPos[method.Origin().Pos()]
 	if !ok || fi.ftype == nil || fi.file == nil || fi.unit == nil || fi.unit.pkg == nil {
 		return nil, false
 	}
@@ -2352,6 +2418,7 @@ func (w *workspace) canonicalInvalidSignature(pos token.Pos, known *signatureTyp
 	ctx := invalidSigCtx{
 		info:             fi.unit.info,
 		pkg:              fi.unit.pkg,
+		instancePkg:      methodInstancePackage(method, fi),
 		lookupScope:      lookupScope,
 		imports:          imports,
 		hasUnresolvedDot: hasUnresolvedDot,
@@ -2389,8 +2456,8 @@ func (w *workspace) methodPairCompatible(im *types.Func, mset *types.MethodSet) 
 		return true
 	}
 	var known signatureTypes
-	iSig, ok1 := w.canonicalInvalidSignature(im.Origin().Pos(), &known)
-	cSig, ok2 := w.canonicalInvalidSignature(cmFunc.Origin().Pos(), &known)
+	iSig, ok1 := w.canonicalInvalidSignature(im, &known)
+	cSig, ok2 := w.canonicalInvalidSignature(cmFunc, &known)
 	return ok1 && ok2 && signaturesMatch(iSig, cSig)
 }
 
