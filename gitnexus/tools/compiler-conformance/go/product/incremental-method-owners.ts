@@ -5,12 +5,27 @@ import fs from 'node:fs/promises';
 import { writeFixtureRepo } from '../../../../test/helpers/resolution-graph.js';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { it } from 'node:test';
+import { after, it } from 'node:test';
 import { closeLbug, executeQuery, initLbug } from '../../../../dist/core/lbug/lbug-adapter.js';
 import { runFullAnalysis } from '../../../../dist/core/run-analyze.js';
 import { getStoragePaths } from '../../../../dist/storage/repo-manager.js';
 import { commitAll, initGitRepo } from '../../../../test/helpers/temp-git-repo.js';
 import { createTempDir } from '../../../../test/helpers/test-db.js';
+
+const storageKeys = [
+  'GITNEXUS_HOME',
+  'GITNEXUS_SHARED_STORE',
+  'GITNEXUS_LBUG_EXTENSION_INSTALL',
+  'GITNEXUS_STORAGE_PATH',
+  'GITNEXUS_STORAGE_ROOT',
+];
+
+function storageEnvironment() {
+  return Object.fromEntries(storageKeys.map((key) => [key, process.env[key]]));
+}
+
+const incomingEnvironment = storageEnvironment();
+after(() => assert.deepEqual(storageEnvironment(), incomingEnvironment));
 
 const WINDOWS_FILE = 'variants/value_windows.go';
 const WINDOWS_SOURCE = 'package variants\ntype Value struct {}\n';
@@ -45,6 +60,13 @@ it(
       await temp.cleanup();
     });
     const root = await fs.realpath(temp.dbPath);
+    const previous = storageEnvironment();
+    t.after(() => {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
     Object.assign(process.env, {
       GITNEXUS_HOME: path.join(root, 'home'),
       GITNEXUS_SHARED_STORE: 'off',
