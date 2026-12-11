@@ -161,7 +161,8 @@ test('enforces module isolation without go.work and resolves cross-module import
   t.after(() => rmSync(isolated, { recursive: true, force: true }));
   const rejected = goCommand(path.join(isolated, 'mod-b'), 'build', './...');
   assert.equal(rejected.status, 1, rejected.stderr);
-  assert.match(rejected.stderr, /example\.com\/moda\/lib/);
+  const missingImport = rejected.stderr.split(/[\s;"']+/u).includes('example.com/moda/lib');
+  assert.ok(missingImport, rejected.stderr);
   const isolatedReport = runGoOracle(isolated);
   assert.ok(
     isolatedReport.diagnostics.some((d) => d.message.includes('example.com/moda/lib')),
