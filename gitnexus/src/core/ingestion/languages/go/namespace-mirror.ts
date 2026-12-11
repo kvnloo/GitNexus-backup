@@ -108,6 +108,7 @@ export function mirrorGoNamespaceTypeBindings(
 
   for (const parsed of parsedFiles) {
     const importerModule = moduleScopeByFile.get(parsed.filePath);
+    if (!importerModule) continue;
     const nsTargets = namespaceTargets(importerModule, indexes);
     for (const scope of parsed.scopes) {
       bindPackageVariableAliases(scope, nsTargets, moduleScopeByFile, indexes);
@@ -115,7 +116,8 @@ export function mirrorGoNamespaceTypeBindings(
 
     for (const targetFiles of nsTargets.values()) {
       for (const targetFile of targetFiles) {
-        mirrorImportedBindings(importerModule, moduleScopeByFile.get(targetFile), indexes);
+        const source = moduleScopeByFile.get(targetFile);
+        if (source) mirrorImportedBindings(importerModule, source, indexes);
       }
     }
   }

@@ -89,7 +89,8 @@ function scanDeclaration(
   const declarations: SymbolDefinition[] = [];
   for (const file of files) {
     const module = modules.get(file);
-    if (nameClaimsFor(module, name).some((claim) => claim.kind === 'blocked')) return null;
+    if (!module || nameClaimsFor(module, name).some((claim) => claim.kind === 'blocked'))
+      return null;
     declarations.push(...packageDeclarations(module.bindings.get(name) ?? []));
   }
   return selectDeclaration(declarations);
@@ -331,7 +332,9 @@ function typedSelectorReceiver(
     return owner && !areRedeclaredTypes(owner) ? owner : undefined;
   };
   if (receiver.name.startsWith('new')) {
-    const argument = /^new\s*\(\s*([_\p{L}][_\p{L}\p{Nd}]*)\s*,?\s*\)$/u.exec(receiver.name)?.[1];
+    const argument = /^new\s*\(\s*([_\p{L}][_\p{L}\p{Nd}]*)\s*(?:,\s*)?\)$/u.exec(
+      receiver.name,
+    )?.[1];
     if (argument) {
       const files = ctx.packages.filesFor(file);
       if (

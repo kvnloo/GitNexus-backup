@@ -288,7 +288,28 @@ export class GoRangeSource {
       const type = node.childForFieldName('type');
       return type ? this.slots({ node: type, doc }) : undefined;
     }
+    if (node.type === 'type_conversion_expression') {
+      const type = node.childForFieldName('type');
+      return type ? this.slots({ node: type, doc }) : undefined;
+    }
     return this.namedOperand(doc, node);
+  }
+
+  private conversionSlots(doc: Doc, name: SyntaxNode, declaration?: Written): Slots | undefined {
+    if (!declaration) {
+      if (name.type !== 'identifier') return undefined;
+      if (name.text === 'string') return { types: ['int', 'rune'], doc };
+      return integers.has(name.text) ? { types: [name.text], doc } : undefined;
+    }
+    const type = declaration.node.childForFieldName('type');
+    if (!type) return undefined;
+    const written = { node: type, doc: declaration.doc };
+    const base = this.underlying(written);
+    // Ranging over a typed integer preserves the named operand type.
+    if (base?.node.type === 'type_identifier' && integers.has(base.node.text)) {
+      return { types: [name], doc };
+    }
+    return this.slots(written);
   }
 
   private namedOperand(doc: Doc, node: SyntaxNode): Slots | undefined {
@@ -296,10 +317,18 @@ export class GoRangeSource {
     const name = call ? node.childForFieldName('function') : node;
     if (!name || (name.type !== 'identifier' && name.type !== 'selector_expression'))
       return undefined;
-    const decl = this.declaration(doc, name);
+    const decl = this.declaration(doc, name, call);
     if (call && name.text === 'make' && decl === undefined) {
       const type = node.childForFieldName('arguments')?.firstNamedChild;
       return type ? this.slots({ node: type, doc }) : undefined;
+    }
+    if (call && (!decl || decl.node.type === 'type_spec' || decl.node.type === 'type_alias')) {
+      const args = node
+        .childForFieldName('arguments')
+        ?.namedChildren.filter((child) => !child.isExtra);
+      return decl !== null && args?.length === 1
+        ? this.conversionSlots(doc, name, decl)
+        : undefined;
     }
     if (!decl) return undefined;
     const type = call

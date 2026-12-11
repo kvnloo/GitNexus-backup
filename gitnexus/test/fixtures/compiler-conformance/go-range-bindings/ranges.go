@@ -94,3 +94,18 @@ func Iterators(one func(func(*Item) bool), named Entries) {
 		second.Mark()
 	}
 }
+
+type Items []Item
+
+func ConvertedRanges(bytes []byte, items []Item) {
+	for convertedOffset, convertedRune := range string(bytes) {
+		var _ int = convertedOffset
+		var _ rune = convertedRune
+	}
+	for _, convertedItem := range Items(items) {
+		var _ Item = convertedItem
+	}
+	for convertedCount := range Count(len(items)) {
+		var _ Count = convertedCount
+	}
+}

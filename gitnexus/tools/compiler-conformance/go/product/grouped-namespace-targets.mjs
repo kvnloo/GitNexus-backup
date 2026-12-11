@@ -5,7 +5,12 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createKnowledgeGraph } from '../../../../dist/core/graph/graph.js';
 import { finalizeScopeModel } from '../../../../dist/core/ingestion/finalize-orchestrator.js';
-import { namespaceTargets } from '../../../../dist/core/ingestion/languages/go/namespace-mirror.js';
+import {
+  mirrorGoNamespaceTypeBindings,
+  namespaceTargets,
+} from '../../../../dist/core/ingestion/languages/go/namespace-mirror.js';
+import { findGoPackageDeclaration } from '../../../../dist/core/ingestion/languages/go/type-conversions.js';
+import { buildWorkspaceResolutionIndex } from '../../../../dist/core/ingestion/scope-resolution/workspace-index.js';
 import { goScopeResolver } from '../../../../dist/core/ingestion/languages/go/scope-resolver.js';
 import { createSemanticModel } from '../../../../dist/core/ingestion/model/semantic-model.js';
 import { processParsing } from '../../../../dist/core/ingestion/parsing-processor.js';
@@ -115,4 +120,36 @@ test('a partial import index has no namespace targets for a file it did not fina
   assert.equal(indexes.imports.statementsAt(omitted.moduleScope), undefined);
   const module = omitted.scopes.find((scope) => scope.id === omitted.moduleScope);
   assert.deepEqual([...namespaceTargets(module, indexes)], []);
+});
+
+test('skips missing namespace modules while preserving declarations in complete packages', () => {
+  const pkg = extractParsedFile(
+    goScopeResolver.languageProvider,
+    'package model\ntype Status int',
+    'model/status.go',
+  );
+  const absent = extractParsedFile(
+    goScopeResolver.languageProvider,
+    'package missing',
+    'missing.go',
+  );
+  const workspace = buildWorkspaceResolutionIndex([pkg]);
+  const indexes = finalizeScopeModel([pkg]);
+  const imports = {
+    statementsAt: () => [{ kind: 'namespace', localName: 'missing', targetFile: absent.filePath }],
+  };
+  mirrorGoNamespaceTypeBindings([absent, pkg], { ...indexes, imports }, workspace);
+  const known = new Set([pkg.filePath]);
+  assert.equal(
+    findGoPackageDeclaration('Status', known, workspace.moduleScopeByFile)?.nodeId,
+    'def:model/status.go#2:5:Class:Status',
+  );
+  assert.equal(
+    findGoPackageDeclaration(
+      'Status',
+      new Set([pkg.filePath, absent.filePath]),
+      workspace.moduleScopeByFile,
+    ),
+    undefined,
+  );
 });

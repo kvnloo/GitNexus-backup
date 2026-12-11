@@ -17,6 +17,10 @@ const root = fileURLToPath(
 
 test('range declarations have the Go type of each iteration value in the loop block', async () => {
   const expected = {
+    convertedOffset: 'int',
+    convertedRune: 'rune',
+    convertedItem: 'Item',
+    convertedCount: 'Count',
     bidirectional: '*Item',
     received: 'Item',
     element: '*Item',
