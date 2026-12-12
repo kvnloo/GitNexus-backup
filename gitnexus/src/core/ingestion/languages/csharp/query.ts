@@ -167,8 +167,6 @@ const CSHARP_SCOPE_QUERY = `
   (variable_declaration
     (variable_declarator name: (identifier) @declaration.name))) @declaration.property
 (event_declaration name: (identifier) @declaration.name) @declaration.property
-(delegate_declaration name: (identifier) @declaration.name
-  (type_parameter_list)? @declaration.type-parameters) @declaration.delegate
 
 ;; Fields — \`int x;\` at class scope. variable_declarator inside
 ;; field_declaration carries the name. Fields are addressable members, like

@@ -54,5 +54,75 @@
     "sites": 4,
     "edges": 2,
     "diagnostics": ["CS1503", "CS1503"]
+  },
+  {
+    "project": "csharp-in-arguments",
+    "families": ["Read"],
+    "sites": 3,
+    "edges": 3
+  },
+  {
+    "project": "csharp-enum-cast",
+    "families": ["Pick"],
+    "sites": 2,
+    "edges": 2
+  },
+  {
+    "project": "csharp-char-constant",
+    "families": ["Accept"],
+    "sites": 2,
+    "edges": 1,
+    "diagnostics": ["CS1503"]
+  },
+  {
+    "project": "csharp-nullable-field",
+    "families": ["Field"],
+    "sites": 1,
+    "edges": 0,
+    "diagnostics": ["CS1955"]
+  },
+  {
+    "project": "csharp-field-extension",
+    "families": ["Field"],
+    "sites": 1,
+    "edges": 1
+  },
+  {
+    "project": "csharp-string-array-extension",
+    "families": ["Read"],
+    "sites": 1,
+    "edges": 1
+  },
+  {
+    "project": "csharp-field-hidden",
+    "families": ["Field"],
+    "sites": 1,
+    "edges": 1
+  },
+  {
+    "project": "csharp-string-ordinary",
+    "families": ["Show"],
+    "sites": 1,
+    "edges": 1
+  },
+  {
+    "project": "csharp-string-local",
+    "families": ["Show"],
+    "sites": 1,
+    "edges": 0,
+    "diagnostics": ["CS1503"]
+  },
+  {
+    "project": "csharp-array-overload-target",
+    "families": ["Show", "Choose", "Mix"],
+    "sites": 6,
+    "edges": 4,
+    "diagnostics": ["CS0121", "CS0120"]
+  },
+  {
+    "project": "csharp-interface-covariance",
+    "families": ["Read", "Compare", "Equal", "Visit"],
+    "sites": 4,
+    "edges": 4
   }
 ]

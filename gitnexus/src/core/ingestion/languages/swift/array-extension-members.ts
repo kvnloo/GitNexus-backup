@@ -6,7 +6,7 @@ import type { SyntaxNode } from '../../utils/ast-helpers.js';
 import { canonicalName } from './identifiers.js';
 import { swiftArrayHeadDeclaredIn } from './array-identity.js';
 import { swiftArraySpelling } from './array-spelling.js';
-import { swiftConditionalLines } from './conditional-directive-preprocess.js';
+import { swiftBranchLines } from './conditional-directive-preprocess.js';
 import {
   swiftDeclaredAccess,
   swiftPackageDirectory,
@@ -125,7 +125,7 @@ const lookupByIndex = new WeakMap<
 function methodCandidates(file: ParsedFile, source: string, config: unknown): Candidate[] {
   const payload = file.captureSideChannel as SwiftCaptureSideChannel | undefined;
   if (!payload?.arrayExtensionMethods?.length) return [];
-  const conditional = swiftConditionalLines(source);
+  const { conditional, inactive } = swiftBranchLines(source);
   const defs = new Map(
     file.localDefs.map((d) => [
       `${d.declarationRange?.startLine}:${d.declarationRange?.startCol}`,
@@ -134,6 +134,7 @@ function methodCandidates(file: ParsedFile, source: string, config: unknown): Ca
   );
   const modules = swiftModuleKeysOf(file.filePath, config);
   return payload.arrayExtensionMethods.flatMap((method) => {
+    if (inactive.has(method.line)) return [];
     const definition = defs.get(`${method.line}:${method.column}`);
     if (!definition || (definition.requiredParameterCount ?? 0) > 0) return [];
     return [

@@ -256,6 +256,15 @@ const arrayCollections = new Set([
   'System.Collections.ICollection',
   'System.Collections.IList',
 ]);
+const stringInterfaces = new Map([
+  ['System.IComparable', ''],
+  ['System.IConvertible', ''],
+  ['System.ICloneable', ''],
+  ['System.Collections.IEnumerable', ''],
+  ['System.IComparable`1', 'string'],
+  ['System.IEquatable`1', 'string'],
+  ['System.Collections.Generic.IEnumerable`1', 'char'],
+]);
 const frameworkPrimitives: Compilation = {
   owner: undefined,
   types: new Map(
@@ -267,7 +276,7 @@ const frameworkPrimitives: Compilation = {
   namespaces: new Set(['System', 'System.Collections', 'System.Collections.Generic']),
   globals: [],
 };
-for (const identity of [...arrayInterfaces, ...arrayCollections])
+for (const identity of [...arrayInterfaces, ...arrayCollections, ...stringInterfaces.keys()])
   frameworkPrimitives.types.set(identity, []);
 
 export interface DirectiveSite {
@@ -2666,6 +2675,18 @@ export function createCsharpInvocationTypeNames(
       const identity = scope && names.frameworkIdentity(name, scope);
       return !!identity && arrayInterfaces.has(identity);
     },
+    isFrameworkStringInterface(owner: SymbolDefinition, name: string) {
+      const scope = owners.get(owner.nodeId);
+      if (!scope) return false;
+      const identity = names.frameworkIdentity(name, scope);
+      if (!identity) return false;
+      const required = stringInterfaces.get(identity);
+      if (!required) return required === '';
+      const [argument] = typeApplicationArguments(name.slice(name.indexOf('<'))) ?? [];
+      if (!argument) return false;
+      const raw = required === 'string' ? argument.replace(/\?$/u, '') : argument;
+      return raw === required || names.frameworkKeyword(raw, scope) === required;
+    },
     arrayCollection(owner: SymbolDefinition, name: string) {
       const scope = owners.get(owner.nodeId);
       const identity = scope && names.frameworkIdentity(name, scope);
@@ -2805,7 +2826,8 @@ export function csharpTypeDeclarations(
 ): readonly (readonly SymbolDefinition[])[] | undefined {
   const scope = csharpNameScopes(file).get(id);
   const parts = scope && namesFor(files, config).typeDeclarations(raw, scope);
-  return parts === null ? [] : parts;
+  if (parts === undefined) return undefined;
+  return parts ?? [];
 }
 
 type BaseSite = { scope: NameScope; raw: string | undefined };

@@ -3,6 +3,7 @@ import type { ScopeResolutionIndexes } from '../../model/scope-resolution-indexe
 import type {
   ReceiverMemberResolution,
   ScopeResolver,
+  UnqualifiedCallResolution,
 } from '../../scope-resolution/contract/scope-resolver.js';
 import {
   findAllCallableBindingCandidatesInScope,
@@ -44,10 +45,10 @@ export const prepareCsharpCallTypes: NonNullable<ScopeResolver['populateNamespac
     );
 };
 
-export const resolveUtf8FreeCall: NonNullable<ScopeResolver['resolveUnqualifiedCall']> = (
-  site,
-  scopes,
-) => {
+export function resolveUtf8FreeCall(
+  site: ReferenceSite,
+  scopes: ScopeResolutionIndexes,
+): UnqualifiedCallResolution | undefined {
   if (!needsLiteralBinding(site)) return undefined;
   const owner = findEnclosingClassDef(site.inScope, scopes);
   const owners = new Set(owner && [owner.nodeId, ...scopes.methodDispatch.mroFor(owner.nodeId)]);
@@ -70,7 +71,7 @@ export const resolveUtf8FreeCall: NonNullable<ScopeResolver['resolveUnqualifiedC
       )
     : lexical;
   return namesByIndex.get(scopes)?.literalMethod(candidates, site, scopes, lexical.length === 0);
-};
+}
 
 function receiverSide(
   site: ReferenceSite,

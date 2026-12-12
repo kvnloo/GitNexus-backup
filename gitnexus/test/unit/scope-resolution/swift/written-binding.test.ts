@@ -50,6 +50,9 @@ describe.skipIf(!isLanguageAvailable(SupportedLanguages.Swift))(
     it.each([
       'func f(Maker: () -> Other) { let value = [Maker()] }',
       'func f() { func Maker() -> Other { Other() }; let value = [Maker()] }',
+      'struct C { var Maker: () -> Other; func f() { let value = [Maker()] } }',
+      'struct C { func Maker(_ x: Int = 1) -> Other { Other() }; func f() { let value = [Maker()] } }',
+      'struct C { func Maker() -> Other { Other() }; func Maker() -> Next { Next() }; func f() { let value = [Maker()] } }',
       'func f() { let value = [Maker(), Other()] }',
       'func f() { let value = [Maker(1)] }',
     ])('requires a consistent, unshadowed constructor for a literal in %s', (source) => {

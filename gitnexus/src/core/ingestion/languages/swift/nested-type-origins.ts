@@ -4,7 +4,7 @@ import { findClassBindingInScope, isClassLike } from '../../scope-resolution/sco
 import { swiftPackageDirectory, swiftPackageRoots } from './declared-access.js';
 import { swiftModuleKeysOf, swiftModuleSpecOf } from './target-grouping.js';
 import { canonicalName } from './identifiers.js';
-import { swiftConditionalLines } from './conditional-directive-preprocess.js';
+import { swiftUnavailableLines } from './conditional-directive-preprocess.js';
 import type { SwiftCaptureSideChannel } from './name-facts.js';
 import { type TypePlacement, swiftFullTypeName } from './extension-owner-visibility.js';
 import { swiftExtensionOwnerReader } from './target-siblings.js';
@@ -60,7 +60,7 @@ function collectNestedOrigins(
   const extensionOwner = swiftExtensionOwnerReader(source);
   const scopeAccess = (scope: Scope) =>
     access.get(`${file.filePath}:${scope.range.startLine}:${scope.range.startCol}`);
-  const conditional = swiftConditionalLines(source);
+  const conditional = swiftUnavailableLines(source);
   const modules = new Set(swiftModuleKeysOf(file.filePath, config));
   const packageDirectory = swiftPackageDirectory(file.filePath, packages, config);
   const ancestorsAllow = (scope: Scope, root: SymbolDefinition, allows: typeof packageVisible) =>

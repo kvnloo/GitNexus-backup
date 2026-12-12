@@ -18,6 +18,25 @@ it('retains the type parameter of a top-level local function across capture', ()
   expect(Object.values(facts?.genericParameters ?? {})).toContainEqual([['T', true]]);
 });
 
+it('emits one declaration for a generic delegate', () => {
+  const groups = emitCsharpScopeCaptures('public delegate T Factory<T>(T x);', 'Delegate.cs');
+  const delegates = groups.filter((group) => group['@declaration.delegate']);
+  expect(delegates).toHaveLength(1);
+  expect(delegates[0]['@declaration.name']?.text).toBe('Factory');
+  expect(delegates[0]['@declaration.type-parameters']?.text).toBe('<T>');
+});
+
+it.each([
+  'class A<@T> where T : class {}',
+  'class A<T> where @T : class {}',
+  'class A<@T> where @T : class {}',
+  'class A<\\u0054> where T : class {}',
+])('matches the constraint by identifier value in %s', (source) => {
+  emitCsharpScopeCaptures(source, 'Generic.cs');
+  const facts = collectCsharpIndexerBases('Generic.cs');
+  expect(Object.values(facts?.genericParameters ?? {})).toEqual([[['T', false]]]);
+});
+
 function ctorRefs(src: string) {
   return emitCsharpScopeCaptures(src, 'C.cs')
     .filter((m) => m['@reference.call.constructor'] !== undefined)

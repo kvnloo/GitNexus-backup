@@ -4,13 +4,16 @@ import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { checkProjects, readProjects } from '../native/projects.mjs';
+import { compilerPath } from '../native/toolchain.mjs';
+
+const dotnet = compilerPath('dotnet');
 
 // Use the compiler shipped with the SDK. Build in an isolated directory so a
 // project in the checkout cannot add targets, analyzers, or package sources.
 function buildReporter(cwd) {
   const env = { ...process.env, DOTNET_NOLOGO: '1', DOTNET_CLI_TELEMETRY_OPTOUT: '1' };
   const run = (...args) =>
-    execFileSync('dotnet', args, { encoding: 'utf8', cwd, env, timeout: 120_000 });
+    execFileSync(dotnet, args, { encoding: 'utf8', cwd, env, timeout: 120_000 });
   const version = run('--version').trim();
   const major = Number(version.split('.')[0]);
   assert.ok(

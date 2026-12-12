@@ -224,7 +224,7 @@ const csharpScopeResolver: ScopeResolver = {
     resolveCsharpExtensionMember(owner, name, site, scopes, model) ??
     resolveCsharpIndexedInvocation(owner, name, site, scopes, model),
   resolveUnqualifiedCall: (site, scopes, model) =>
-    resolveUtf8FreeCall(site, scopes, model) ??
+    resolveUtf8FreeCall(site, scopes) ??
     rejectCsharpUnqualifiedArguments(site, scopes, model) ??
     resolveCsharpNamedCall(site, scopes, model),
   resolveDeclaredReceiverMember: resolveCsharpArrayMember,

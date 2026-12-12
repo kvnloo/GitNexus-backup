@@ -2,7 +2,13 @@
  * instance member takes precedence. Search namespace declarations and imports
  * one tier at a time; when eligibility or overload preference is uncertain,
  * leave the call unresolved. */
-import type { ReferenceSite, ScopeId, SymbolDefinition, ParameterTypeClass } from 'gitnexus-shared';
+import {
+  makeScopeId,
+  type ReferenceSite,
+  type ScopeId,
+  type SymbolDefinition,
+  type ParameterTypeClass,
+} from 'gitnexus-shared';
 import type { ScopeResolutionIndexes } from '../../model/scope-resolution-indexes.js';
 import type { SemanticModel } from '../../model/semantic-model.js';
 import { canonicalName, isCsharpReservedTypeKeyword } from './identifiers.js';
@@ -420,6 +426,25 @@ function callReceiverForm(
   return isInstanceReceiverCall(owner, site, scopes) ? 'instance' : 'static';
 }
 
+function accessibleOverloads(
+  owner: SymbolDefinition,
+  methods: readonly SymbolDefinition[],
+  site: ReferenceSite,
+  scopes: ScopeResolutionIndexes,
+): boolean {
+  const form = callReceiverForm(owner, site, scopes);
+  if (!form) return false;
+  return methods.every((def) => {
+    const access = methodAccessOf(def, scopes);
+    return (
+      def.ownerId === owner.nodeId &&
+      access &&
+      (form === 'either' || access.isStatic === (form === 'static')) &&
+      (access.isPublic || insideOwner(def, site.inScope, scopes) === true)
+    );
+  });
+}
+
 /** Resolve an array parameter in normal or expanded form using only
  * candidates available with this receiver and argument list. */
 function variadicCall(
@@ -431,19 +456,7 @@ function variadicCall(
   const args = site.argumentTypes;
   if (!args?.length || args.some((arg) => !arg) || methods.length < 2) return undefined;
   const views = csharpVariadicOverloads(methods, args);
-  if (views === methods) return undefined;
-  const form = callReceiverForm(owner, site, scopes);
-  if (!form) return undefined;
-  const accessible = methods.every((def) => {
-    const access = methodAccessOf(def, scopes);
-    return (
-      def.ownerId === owner.nodeId &&
-      access &&
-      (form === 'either' || access.isStatic === (form === 'static')) &&
-      (access.isPublic || insideOwner(def, site.inScope, scopes) === true)
-    );
-  });
-  if (!accessible) return undefined;
+  if (views === methods || !accessibleOverloads(owner, methods, site, scopes)) return undefined;
   const ranked = narrowOverloadCandidates(views, args.length, args, {
     conversionRankFn: csharpConversionRank,
     argumentTypeClasses: site.argumentTypeClasses,
@@ -539,6 +552,91 @@ function protectedInterfaceInvocation(
   );
 }
 
+/** Keep the full element identity when ordinary overloads differ by a
+ * single array parameter. The shared ranker only sees normalized names. */
+function applicableArrayTargets(
+  methods: readonly SymbolDefinition[],
+  type: string,
+  caller: ScopeId,
+  declaration: ScopeId,
+  scopes: ScopeResolutionIndexes,
+) {
+  const matches: { definition: SymbolDefinition; target: string }[] = [];
+  for (const definition of methods) {
+    const facts = invocationFacts(definition, scopes);
+    if (
+      definition.typeParameters?.length ||
+      facts?.explicitInterface ||
+      facts?.parameters?.length !== 1
+    )
+      return;
+    const parameter = facts.parameters[0];
+    if (parameter.mode || parameter.variadic || !isArrayType(parameter.type)) return;
+    const fit = arrayConversion(type, parameter.type, { caller, declaration, scopes });
+    if (fit !== 'yes' && fit !== 'no') return;
+    if (fit === 'yes') matches.push({ definition, target: parameter.type });
+  }
+  return matches;
+}
+
+function argumentArrayPreference(
+  left: string,
+  right: string,
+  from: ScopeId,
+  to: ScopeId,
+  scopes: ScopeResolutionIndexes,
+) {
+  return (
+    arrayConversion(left, right, { caller: from, declaration: to, scopes }) === 'yes' &&
+    arrayConversion(right, left, { caller: to, declaration: from, scopes }) === 'no'
+  );
+}
+
+function arrayArgumentWinner(
+  owner: SymbolDefinition,
+  methods: readonly SymbolDefinition[],
+  site: ReferenceSite,
+  scopes: ScopeResolutionIndexes,
+): ReceiverMemberResolution | undefined {
+  if (site.arity !== 1 || methods.length < 2 || !owner.declarationRange) return;
+  const file = scopes.scopeTree.getScope(site.inScope)?.filePath;
+  const args = file && extensionArguments(scopes, file, site);
+  if (
+    !args ||
+    args.length !== 1 ||
+    args[0].mode ||
+    args[0].name ||
+    invocationTypeArguments(scopes, site)
+  )
+    return;
+  const [argument] = actualArguments(args, site.inScope, scopes);
+  if (!isArrayType(argument.type)) return;
+  const declaration = makeScopeId({
+    filePath: owner.filePath,
+    range: owner.declarationRange,
+    kind: 'Class',
+  });
+  const matches = applicableArrayTargets(methods, argument.type, site.inScope, declaration, scopes);
+  if (!matches?.length) return;
+  if (
+    callReceiverForm(owner, site, scopes) === 'static' &&
+    methods.every(
+      (method) =>
+        method.ownerId === owner.nodeId && methodAccessOf(method, scopes)?.isStatic === false,
+    )
+  )
+    return { kind: 'inapplicable', candidateIds: methods.map((method) => method.nodeId) };
+  if (!accessibleOverloads(owner, methods, site, scopes)) return;
+  const winner = matches.find((left) =>
+    matches.every(
+      (right) =>
+        left === right ||
+        argumentArrayPreference(left.target, right.target, declaration, declaration, scopes),
+    ),
+  );
+  if (winner) return { kind: 'resolved', definition: winner.definition };
+}
+
 function ordinaryMemberCall(
   owner: SymbolDefinition,
   name: string,
@@ -560,6 +658,7 @@ function ordinaryMemberCall(
   return (
     ordinaryArgumentRefusal(owner, methods, site, scopes) ??
     protectedInterfaceInvocation(owner, methods, hierarchy, site, scopes, model) ??
+    arrayArgumentWinner(owner, methods, site, scopes) ??
     rejectIntegerCall(owner, name, site, scopes, model)
   );
 }
@@ -754,6 +853,7 @@ interface ReceiverMatch {
 }
 interface RankedCandidate {
   def: SymbolDefinition;
+  scope: ScopeId;
   receiver: number;
   receiverDefinition?: SymbolDefinition;
   arrayReceiver?: ExtensionCandidate;
@@ -838,6 +938,7 @@ function checkCandidate(
     def,
     types,
     receiver: receiver.rank,
+    scope: candidate.scope,
     receiverDefinition: candidate.receiverDefinition,
     arrayReceiver: call.owner ? undefined : candidate,
     fit: eligible ? 'yes' : 'unknown',
@@ -857,10 +958,20 @@ function insideOwner(
   return here === there || here.startsWith(there + '.');
 }
 
-function betterArgument(arg: ExtensionArgument, a: string, b: string): boolean {
+function betterArgument(
+  arg: ExtensionArgument,
+  index: number,
+  first: RankedCandidate,
+  second: RankedCandidate,
+  scopes: ScopeResolutionIndexes,
+): boolean {
+  const a = first.types[index];
+  const b = second.types[index];
   // Both candidates have already proved applicability. Exact expression
   // matches precede the pairwise comparison of their conversion targets.
   if (arg.type === a || arg.type === b) return arg.type === a && a !== b;
+  if (isArrayType(a) && isArrayType(b))
+    return argumentArrayPreference(a, b, first.scope, second.scope, scopes);
   const preference = compareNumericTargets(a, b);
   if (preference !== undefined) return preference < 0;
   const shape = {
@@ -966,7 +1077,7 @@ function better(
     const x = a.types[i];
     const y = b.types[i];
     if (x === y) continue;
-    if (!betterArgument(arg, x, y)) return false;
+    if (!betterArgument(arg, i, a, b, scopes)) return false;
     improved = true;
   }
   return improved;

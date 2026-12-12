@@ -53,6 +53,9 @@ int wrongFunction(std::vector<User> xs) { return xs[indexValue].save(); }
 int rightFunction(std::map<bool,User> xs) { return xs[indexValue].save(); }
 int wrongClassPointer(std::map<User*,User> xs, Key* p) { return xs[p].save(); }
 int rightClassPointer(std::map<Key*,User> xs, Key* p) { return xs[p].save(); }
+int wrongSignedPointer(std::map<signed char*,User> xs, char* p) { return xs[p].save(); }
+int wrongPlainPointer(std::map<char*,User> xs, signed char* p) { return xs[p].save(); }
+int rightSignedPointer(std::map<signed char*,User> xs, signed char* p) { return xs[p].save(); }
 int wrongCapturing(std::map<bool,User> xs, int n) { return xs[([n] { return n; })].save(); }
 int rightCaptureless(std::map<bool,User> xs) { return xs[([] { return 0; })].save(); }
 int rightSignedByte(std::vector<User> xs) { return xs[static_cast<signed char>(1)].save(); }
@@ -113,6 +116,7 @@ it('checks native and declared C++ subscript shapes without dropping implicit co
     'rightOperator',
     'rightReadOnly',
     'rightSignedByte',
+    'rightSignedPointer',
     'rightSpacedNamespace',
     'rightZeroKey',
   ]);

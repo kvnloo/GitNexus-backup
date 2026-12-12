@@ -829,7 +829,7 @@ export function emitCppScopeCaptures(
       nodeMap['@reference.call.free'] ?? nodeMap['@reference.call.qualified'],
     );
     synthesizeReceiverChainCapture(grouped, nodeMap['@reference.receiver'], undefined, (node) =>
-      cppIndexOperand(node, cppNumberLiteralClass),
+      cppIndexOperand(node, cppNumberLiteralClass, inferCppLiteralType),
     );
     out.push(grouped);
   }

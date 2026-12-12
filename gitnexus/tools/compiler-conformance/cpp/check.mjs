@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { clangReport } from '../native/clang.mjs';
 import { checkProjects, readProjects } from '../native/projects.mjs';
+import { compilerPath } from '../native/toolchain.mjs';
 
 const flags = ['-std=c++20'];
 
@@ -18,7 +19,7 @@ function verifyOverloads(project, report) {
     ['g++', 1],
     ['clang++', 2],
   ]) {
-    execFileSync(compiler, [...flags, '-fsyntax-only', '-x', 'c++', '-'], {
+    execFileSync(compilerPath(compiler), [...flags, '-fsyntax-only', '-x', 'c++', '-'], {
       input: input + '\nstatic_assert(braced() == ' + result + ');\n',
     });
   }
@@ -39,6 +40,8 @@ function cppReport(project) {
 }
 
 for (const compiler of ['clang++', 'g++'])
-  console.log(execFileSync(compiler, ['--version'], { encoding: 'utf8' }).split('\n')[0]);
+  console.log(
+    execFileSync(compilerPath(compiler), ['--version'], { encoding: 'utf8' }).split('\n')[0],
+  );
 const projects = readProjects(new URL('./fixtures.json', import.meta.url), ['.cpp', '.hpp']);
 await checkProjects(projects, cppReport);

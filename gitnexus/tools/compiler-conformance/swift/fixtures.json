@@ -41,5 +41,39 @@
     "sites": 2,
     "edges": 2,
     "modules": ["Library", "Use"]
+  },
+  {
+    "project": "swift-missing-argument",
+    "families": ["save"],
+    "sites": 2,
+    "edges": 1,
+    "diagnostics": ["missing_argument_positional"]
+  },
+  {
+    "project": "swift-optional-base",
+    "families": ["save"],
+    "sites": 2,
+    "edges": 1,
+    "diagnostics": ["optional_base_not_unwrapped"]
+  },
+  {
+    "project": "swift-ambiguous-call",
+    "families": ["mark"],
+    "sites": 1,
+    "edges": 0,
+    "diagnostics": ["ambiguous_decl_ref"]
+  },
+  {
+    "project": "swift-invalid-key",
+    "families": ["save"],
+    "sites": 1,
+    "edges": 0,
+    "diagnostics": ["cannot_convert_argument_value"]
+  },
+  {
+    "project": "swift-member-factory",
+    "families": ["save"],
+    "sites": 2,
+    "edges": 2
   }
 ]

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compareReports } from '../compare.mjs';
+import { compareCodeUnits, compareReports } from '../compare.mjs';
 import { graphReport } from './graph.mjs';
 
 const fixtures = fileURLToPath(
@@ -53,10 +53,10 @@ export function readProjects(manifest, extensions) {
   const folders = readdirSync(fixtures, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && entry.name.startsWith(id + '-'))
     .map((entry) => entry.name)
-    .sort();
+    .toSorted(compareCodeUnits);
   assert.ok(folders.length > 0, 'No compiler projects for ' + id);
   assert.deepEqual(
-    rows.map((row) => row.project).sort(),
+    rows.map((row) => row.project).toSorted(compareCodeUnits),
     folders,
     'Fixture registration for ' + id,
   );
@@ -67,7 +67,7 @@ export function readProjects(manifest, extensions) {
       .map((entry) =>
         path.relative(root, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'),
       )
-      .sort();
+      .toSorted(compareCodeUnits);
     assert.ok(files.length && files.every((file) => extensions.includes(path.extname(file))), root);
     const names = validateProject(row, id);
     return { ...row, root, files, names };
@@ -75,7 +75,7 @@ export function readProjects(manifest, extensions) {
 }
 
 function inventory(report) {
-  return report.declarations.map(({ name, at }) => name + ' ' + at).sort();
+  return report.declarations.map(({ name, at }) => name + ' ' + at).toSorted(compareCodeUnits);
 }
 
 function edgeCount(edges) {
@@ -110,8 +110,8 @@ function validateOutcomes(report) {
 export function checkReports(project, reference, actual) {
   const label = project.project;
   assert.deepEqual(
-    reference.diagnostics.toSorted(),
-    (project.diagnostics ?? []).toSorted(),
+    reference.diagnostics.toSorted(compareCodeUnits),
+    (project.diagnostics ?? []).toSorted(compareCodeUnits),
     label + ' compiler diagnostics',
   );
   assert.equal(reference.sites.length, project.sites, label + ' compiler sites');
@@ -129,7 +129,7 @@ export function checkReports(project, reference, actual) {
   const locations = (report) =>
     report.sites
       .map(({ name, file, start, end }) => JSON.stringify([name, file, start, end]))
-      .sort();
+      .toSorted(compareCodeUnits);
   assert.deepEqual(locations(actual), locations(reference), label + ' call names and ranges');
 }
 
@@ -137,7 +137,9 @@ export async function checkProjects(projects, produce) {
   let hits = 0;
   let edges = 0;
   const failures = [];
-  for (const project of projects) {
+  // Array.fromAsync waits for each mapping operation. Each pipeline owns
+  // process-wide parser caches and must finish before the next one starts.
+  await Array.fromAsync(projects, async (project) => {
     try {
       const reference = await produce(project);
       const actual = await graphReport(project.root, project.names);
@@ -148,7 +150,7 @@ export async function checkProjects(projects, produce) {
     } catch (error) {
       failures.push(new Error(project.project + ' failed', { cause: error }));
     }
-  }
+  });
   if (failures.length)
     throw new AggregateError(failures, failures.length + ' conformance failures');
   assert.ok(hits > 0 && edges > 0, 'Expected both call sites and published edges');

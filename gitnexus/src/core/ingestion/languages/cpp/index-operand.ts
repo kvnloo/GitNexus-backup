@@ -161,6 +161,7 @@ function signedCppNumberIndex(
 export function cppIndexOperand(
   subscript: SyntaxNode,
   classify: NumberClass,
+  literalType: (node: SyntaxNode) => string,
 ): IndexOperand | undefined {
   const operands = subscript
     .childForFieldName('indices')
@@ -185,7 +186,7 @@ export function cppIndexOperand(
     case 'false':
       return { kind: 'literal', value: 'bool' };
     case 'char_literal':
-      return { kind: 'literal', value: 'char' };
+      return { kind: 'literal', value: literalType(operand) };
     case 'lambda_expression':
       return {
         kind: 'literal',

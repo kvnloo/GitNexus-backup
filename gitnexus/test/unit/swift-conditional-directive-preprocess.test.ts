@@ -1,5 +1,36 @@
 import { describe, expect, it } from 'vitest';
-import { preprocessSwiftConditionalDirectives } from '../../src/core/ingestion/languages/swift/conditional-directive-preprocess.js';
+import {
+  preprocessSwiftConditionalDirectives,
+  swiftConditionalLines,
+  swiftInactiveLines,
+  swiftUnavailableLines,
+} from '../../src/core/ingestion/languages/swift/conditional-directive-preprocess.js';
+
+it.each([
+  ['false', 'DEBUG'],
+  ['DEBUG', 'false'],
+])(
+  'keeps literal exclusions inside #if %s / #if %s out of build-dependent lines',
+  (outer, inner) => {
+    const text = [
+      '#if ' + outer,
+      '#if ' + inner,
+      'func excluded() {}',
+      '#endif',
+      '#endif',
+      '#if RELEASE',
+      'func maybe() {}',
+      '#endif',
+    ].join('\n');
+    const conditional = swiftConditionalLines(text);
+    expect(conditional.has(3)).toBe(false);
+    expect(conditional.has(7)).toBe(true);
+    expect(swiftInactiveLines(text).has(3)).toBe(true);
+    const unavailable = swiftUnavailableLines(text);
+    expect(unavailable.has(3)).toBe(true);
+    expect(unavailable.has(7)).toBe(true);
+  },
+);
 
 /**
  * Assert the WHOLE output: `source` with exactly `blankedLines` replaced by

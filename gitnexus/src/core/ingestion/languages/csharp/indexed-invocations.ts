@@ -51,7 +51,7 @@ function fieldRejectsCall(
   indexes: Parameters<Lookup>[3],
 ): boolean {
   if (!type) return false;
-  if (isCsharpReservedTypeKeyword(type)) return true;
+  if (isCsharpReservedTypeKeyword(type.replace(/\?$/u, '').trimEnd())) return true;
   const route = indexAccessRoute(
     undefined,
     { inScope: scope.id, atRange: field.nameRange },

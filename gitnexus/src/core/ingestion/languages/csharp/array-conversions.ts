@@ -45,6 +45,15 @@ function arrayElementIdentity(
   return definition && referenceElement(definition, scopes) ? name : type;
 }
 
+function isStringInterface(type: string, scope: ScopeId, scopes: ScopeResolutionIndexes): boolean {
+  const owner = findEnclosingClassDef(scope, scopes);
+  return (
+    !!owner &&
+    invocationTypeNames(scopes)?.isFrameworkStringInterface(owner, type.replace(/\?$/u, '')) ===
+      true
+  );
+}
+
 function predefinedElementFit(from: string, to: string, ctx?: TypeContext): Fit {
   if (from === to || (from === 'string' && to === 'object')) return 'yes';
   const target = to.replace(/\?$/u, '');
@@ -52,6 +61,8 @@ function predefinedElementFit(from: string, to: string, ctx?: TypeContext): Fit 
   // A named declaration rules out an alias of the primitive. An
   // unresolved spelling might still be that same element type.
   if (!ctx) return 'unknown';
+  if (isStringInterface(target, ctx.declaration, ctx.scopes))
+    return from === 'string' ? 'yes' : 'no';
   return conversionType(ctx.declaration, target, ctx.scopes, false) ? 'no' : 'unknown';
 }
 
@@ -65,6 +76,7 @@ function elementFit(from: string, to: string, ctx?: TypeContext): Fit {
   if (isCsharpReservedTypeKeyword(from.replace(/\?$/u, '')))
     return predefinedElementFit(from, to, ctx);
   if (!ctx) return 'unknown';
+  if (to === 'object' && isStringInterface(from, ctx.caller, ctx.scopes)) return 'yes';
   // Resolve the underlying declaration, but keep the nullable value wrapper
   // for identity. Array elements do not undergo lifting or unwrapping.
   const actual = conversionType(ctx.caller, from.replace(/\?$/u, ''), ctx.scopes, false);

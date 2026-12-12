@@ -265,6 +265,40 @@ function castType(value: SyntaxNode): WrittenType | undefined {
   return conditional ? { text: swiftOptionalValueType(target.text) } : written(target);
 }
 
+/** A zero-argument member can hide a nominal initializer. Read a simple
+ * written result only when the enclosing type supplies a unique method. */
+function factoryReturnType(member: SyntaxNode): string | undefined {
+  if (member.type !== 'function_declaration') return;
+  if (
+    member.children.some(
+      (n) =>
+        n.type === 'parameter' ||
+        n.type === 'type_parameters' ||
+        n.type === 'modifiers' ||
+        n.type === 'throws' ||
+        n.type === 'async',
+    )
+  )
+    return;
+  const result = member.childrenForFieldName('name')[1];
+  return result?.type === 'user_type' && result.namedChildCount === 1 ? result.text : undefined;
+}
+
+function visibleFactoryResult(value: SyntaxNode, name: string): string | undefined {
+  for (let node = value.parent; node; node = node.parent) {
+    const body = node.type === 'class_body' || node.type === 'enum_class_body';
+    if (!body && node.type !== 'statements' && node.type !== 'source_file') continue;
+    const matches = node.namedChildren.filter(
+      (n) =>
+        (n.type === 'function_declaration' || (body && n.type === 'property_declaration')) &&
+        n.childForFieldName('name')?.text === name,
+    );
+    if (matches.length)
+      return body && matches.length === 1 ? factoryReturnType(matches[0]) : undefined;
+  }
+  return name;
+}
+
 /** Match the same direct constructor spelling as @reference.call.constructor.
  * A local callable with that spelling takes precedence over a nominal type. */
 function literalElementType(value: SyntaxNode): string | undefined {
@@ -278,17 +312,7 @@ function literalElementType(value: SyntaxNode): string | undefined {
     swiftWrittenBinding(value, callee.text)
   )
     return undefined;
-  for (let node = value.parent; node; node = node.parent) {
-    if (node.type !== 'statements' && node.type !== 'source_file') continue;
-    if (
-      node.namedChildren.some(
-        (n) =>
-          n.type === 'function_declaration' && n.childForFieldName('name')?.text === callee.text,
-      )
-    )
-      return undefined;
-  }
-  return callee.text;
+  return visibleFactoryResult(value, callee.text);
 }
 
 export function swiftInitializerType(value: SyntaxNode | null): WrittenType | undefined {

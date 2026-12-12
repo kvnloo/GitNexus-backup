@@ -139,9 +139,7 @@ function specialIndexType(operand: SyntaxNode): string | undefined {
     return indexValueName(operand.childForFieldName('function'), '<call>.');
 }
 
-/** Both a[k] and a?[k] carry an argument node. */
-function csharpExpressionType(expr: SyntaxNode | null): string {
-  if (expr === null) return '';
+function csharpExpressionType(expr: SyntaxNode): string {
   switch (expr.type) {
     case 'integer_literal':
       return 'int';
@@ -158,15 +156,12 @@ function csharpExpressionType(expr: SyntaxNode | null): string {
       return 'bool';
     case 'null_literal':
       return 'null';
-    case 'object_creation_expression': {
-      const typeNode = expr.childForFieldName('type');
-      return typeNode?.text ?? '';
-    }
     default:
       return '';
   }
 }
 
+/** Both a[k] and a?[k] carry an argument node. */
 function csharpIndexOperand(subscript: SyntaxNode): IndexOperand | undefined {
   const list = subscript.childForFieldName('subscript') ?? subscript;
   const args = list.namedChildren.filter((child) => child.type === 'argument');

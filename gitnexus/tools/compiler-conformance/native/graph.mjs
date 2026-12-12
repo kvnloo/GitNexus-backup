@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { runPipelineFromRepo } from '../../../dist/core/ingestion/pipeline.js';
+import { compareCodeUnits } from '../compare.mjs';
 import { graphDeclaration } from '../gitnexus-report.mjs';
 
 function span(file, range) {
@@ -27,8 +28,8 @@ function callSites(file, site, binding, definitions, publications, graph) {
     const targets = binding.targetDefIds.map((id) => declaration(definitions.get(id)));
     const emitted = [...published].map((id) => graphDeclaration(graph.getNode(id)));
     assert.deepEqual(
-      emitted.toSorted(),
-      targets.toSorted(),
+      emitted.toSorted(compareCodeUnits),
+      targets.toSorted(compareCodeUnits),
       'Fallback target at ' + JSON.stringify(row),
     );
     return targets.map((target) => ({ ...row, status: 'resolved', target }));

@@ -7,7 +7,7 @@ import type { ScopeResolutionIndexes } from '../../model/scope-resolution-indexe
 import { findClassBindingInScope, isClassLike } from '../../scope-resolution/scope/walkers.js';
 import { contains as containsPosition } from './array-identity.js';
 import { swiftTypeVisibility } from './extension-owner-visibility.js';
-import { swiftConditionalLines } from './conditional-directive-preprocess.js';
+import { swiftUnavailableLines } from './conditional-directive-preprocess.js';
 import { canonicalName, SWIFT_TYPE_IDENT } from './identifiers.js';
 import { type SwiftCaptureSideChannel, type SwiftIndexSignature } from './name-facts.js';
 import { swiftExtensionOwnerReader } from './target-siblings.js';
@@ -181,7 +181,7 @@ export function prepareSwiftSubscriptChecks(
     }
     const source = ctx.fileContents.get(parsed.filePath) ?? '';
     collectScopes(parsed);
-    collectDeclarations(parsed, swiftConditionalLines(source));
+    collectDeclarations(parsed, swiftUnavailableLines(source));
     collectExtensions(parsed, source);
   }
   for (const parsed of parsedFiles) collectFile(parsed);

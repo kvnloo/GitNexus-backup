@@ -2,13 +2,18 @@ import type { ParsedFile, Range, ScopeTree, SymbolDefinition } from 'gitnexus-sh
 import type { ScopeResolver } from '../../scope-resolution/contract/scope-resolver.js';
 import { sourceRangeKey, type SyntaxNode } from '../../utils/ast-helpers.js';
 import { simpleQualifiedName } from '../../scope-resolution/graph-bridge/ids.js';
+import type { CallEvidence } from './argument-evidence.js';
+import { expandedSpreadArity } from './call-arguments.js';
+import { computeTsArityMetadata } from './arity-metadata.js';
+import { receiverTypeIsOutOfScope } from './global-declarations.js';
 import { declarationScope } from './module-kind.js';
 
 // A primitive has no call signatures. A fixed parameter list supplies an upper bound.
-type Shape = number | 'primitive';
+type Shape = number | 'primitive' | { min: number; max: number };
 export interface IndexedInvocations {
   calls: Record<string, number>;
   members: Record<string, Shape>;
+  arguments?: CallEvidence;
 }
 const primitiveTypes = new Set([
   'number',
@@ -39,10 +44,31 @@ function maximumParameters(fn: SyntaxNode): number | undefined {
   ).length;
 }
 
+/** A getter has no parameters. A call on its result uses the returned
+ * function's signature, when it is written or returned directly. */
+function getterShape(member: SyntaxNode): Shape | undefined {
+  const annotation = member.childForFieldName('return_type')?.lastNamedChild;
+  const statements = member.childForFieldName('body')?.namedChildren.filter((n) => !n.isExtra);
+  const only = statements?.length === 1 ? statements[0] : undefined;
+  const value = only?.type === 'return_statement' ? only.firstNamedChild : undefined;
+  const result = annotation ?? value;
+  if (!result) return;
+  if (annotation ? primitiveTypes.has(result.text) : primitiveInitializers.has(result.type))
+    return 'primitive';
+  if (!functionNodes.has(result.type)) return;
+  const max = maximumParameters(result);
+  if (max === undefined) return;
+  const min = result.childForFieldName('parameter')
+    ? 1
+    : computeTsArityMetadata(result).requiredParameterCount;
+  if (min !== undefined) return { min, max };
+}
+
 function invocationShape(member: SyntaxNode): Shape | undefined {
   if (member.parent?.type !== 'class_body') return;
   if (member.type === 'method_definition') {
-    if (member.children.some((child) => child.type === 'get' || child.type === 'set')) return;
+    if (member.children.some((child) => child.type === 'get')) return getterShape(member);
+    if (member.children.some((child) => child.type === 'set')) return;
     return maximumParameters(member);
   }
   if (member.type !== 'public_field_definition') return;
@@ -99,10 +125,11 @@ export function indexedInvocationFiles(
   const facts = new Map<string, IndexedInvocations>();
   let indexedCall = false;
   for (const file of files) {
-    const capture = declarationScope(file.captureSideChannel)?.indexedInvocations;
+    const scope = declarationScope(file.captureSideChannel);
+    const capture = scope?.indexedInvocations;
     if (!capture) continue;
     if (Object.keys(capture.calls).length) indexedCall = true;
-    facts.set(file.filePath, capture);
+    facts.set(file.filePath, { ...capture, arguments: scope.callArguments });
   }
   if (!indexedCall) return;
   for (const file of files) {
@@ -134,13 +161,16 @@ export const resolveIndexedInvocation: NonNullable<ScopeResolver['resolveReceive
   site,
   indexes,
   model,
+  excludeMember,
 ) => {
   if (!site.receiverChain || owner.type !== 'Class') return;
   const workspace = workspaces.get(indexes.scopeTree);
   if (workspace?.merged.has(owner.nodeId) !== false) return;
   const file = indexes.scopeTree.getScope(site.inScope)?.filePath;
-  const count = file && workspace.facts.get(file)?.calls[sourceRangeKey(site.atRange)];
-  if (typeof count !== 'number') return;
+  const facts = file === undefined ? undefined : workspace.facts.get(file);
+  const key = sourceRangeKey(site.atRange);
+  const fixed = facts?.calls[key];
+  if (fixed === undefined) return;
   const candidates = [
     ...model.methods.lookupAllByOwner(owner.nodeId, name),
     ...model.fields.lookupAllByOwner(owner.nodeId, name),
@@ -148,6 +178,15 @@ export const resolveIndexedInvocation: NonNullable<ScopeResolver['resolveReceive
   if (candidates.length !== 1) return;
   const member = candidates[0];
   const shape = memberShape(member, workspace.facts);
-  if (shape === 'primitive' || (typeof shape === 'number' && count > shape))
+  if (shape === undefined || excludeMember?.(member)) return;
+  const spread = expandedSpreadArity(site, indexes, facts?.arguments?.[key]);
+  const count = spread ?? fixed;
+  const max = typeof shape === 'object' ? shape.max : shape;
+  if (max === 'primitive' || count > max)
     return { kind: 'inapplicable', candidateIds: [member.nodeId] };
+  if (spread === undefined && (site.arity !== fixed || typeof shape !== 'object')) return;
+  const min = typeof shape === 'object' ? shape.min : member.requiredParameterCount;
+  if (min === undefined || receiverTypeIsOutOfScope(owner, site, indexes)) return;
+  if (count < min) return { kind: 'inapplicable', candidateIds: [member.nodeId] };
+  return { kind: 'resolved', definition: member };
 };

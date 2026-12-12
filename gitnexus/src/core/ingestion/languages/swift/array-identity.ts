@@ -9,7 +9,7 @@ import {
   swiftPackageRoots,
 } from './declared-access.js';
 import { syntheticCapture, type SyntaxNode } from '../../utils/ast-helpers.js';
-import { swiftConditionalLines, swiftInactiveLines } from './conditional-directive-preprocess.js';
+import { swiftBranchLines } from './conditional-directive-preprocess.js';
 import { splitSwiftImport } from './import-decomposer.js';
 import {
   swiftArraySpelling,
@@ -257,8 +257,7 @@ function fileCandidates(
   resolutionConfig: unknown,
 ): Candidate[] {
   if (!declarations.length) return [];
-  const conditional = swiftConditionalLines(source);
-  const inactive = swiftInactiveLines(source);
+  const { conditional, inactive } = swiftBranchLines(source);
   const nominalLines = new Map<string, number | undefined>();
   for (const def of file.localDefs) {
     if (def.qualifiedName !== 'Array' && def.qualifiedName !== 'Optional') continue;

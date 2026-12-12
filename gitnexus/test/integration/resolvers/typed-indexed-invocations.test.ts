@@ -9,6 +9,8 @@ const source = `class User {
   rest(...xs: number[]) { return xs.length; }
   save() { return this.marker; }
   get reader() { return (x: number) => x; }
+  get typedReader(): (x: number) => number { return x => x; }
+  get value() { return 1; }
 }
 class Augmented { save() { return 4; } }
 interface Augmented { save(value: string): number; }
@@ -16,6 +18,10 @@ function validMerged(v: Augmented[]) { return v[0].save('x'); }
 function wrongArity(v: User[]) { return v[0].save('x'); }
 function wrongFieldArity(v: User[]) { return v[0].handler('x'); }
 function wrongMixedSpread(v: User[], empty: []) { return v[0].save('x', ...empty); }
+function wrongNonemptySpread(v: User[], one: [number]) { return v[0].save(...one); }
+function wrongReader(v: User[]) { return v[0].reader(7, 8); }
+function missingReaderArg(v: User[]) { return v[0].reader(); }
+function wrongGetter(v: User[]) { return v[0].value(); }
 function wrongNoncallable(v: User[]) { return v[0].marker(); }
 function validInvoke(v: User[]) { return v[0].handler(); }
 function validSave(v: User[]) { return v[0].save(); }
@@ -24,6 +30,8 @@ function validOptional(v: User[]) { return v[0].optional(); }
 function validRest(v: User[]) { return v[0].rest(1, 2); }
 function validSpread(v: User[], empty: []) { return v[0].save(...empty); }
 function validReader(v: User[]) { return v[0].reader(7); }
+function validTypedReader(v: User[]) { return v[0].typedReader(7); }
+function validReaderSpread(v: User[], one: [number]) { return v[0].reader(...one); }
 `;
 for (const [file, text] of [
   ['app.ts', source],
@@ -43,6 +51,10 @@ for (const [file, text] of [
         ['wrongArity', 'save'],
         ['wrongFieldArity', 'handler'],
         ['wrongMixedSpread', 'save'],
+        ['wrongNonemptySpread', 'save'],
+        ['wrongReader', 'reader'],
+        ['missingReaderArg', 'reader'],
+        ['wrongGetter', 'value'],
         ['wrongNoncallable', 'marker'],
       ])
         expect.soft(linked(caller, name), caller).toBe(false);
@@ -55,6 +67,8 @@ for (const [file, text] of [
         ['validSpread', 'save'],
         ['validMerged', 'save'],
         ['validReader', 'reader'],
+        ['validTypedReader', 'typedReader'],
+        ['validReaderSpread', 'reader'],
       ])
         expect.soft(linked(caller, name), caller).toBe(true);
     });

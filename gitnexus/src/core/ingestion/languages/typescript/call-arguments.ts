@@ -718,6 +718,17 @@ function boundCallArguments(
   return { types, evidence: evidenceByCall.get(site), enumArguments };
 }
 
+/** Indexed calls may have just one declaration, outside the overload index. */
+export function expandedSpreadArity(
+  site: ReferenceSite,
+  indexes: ScopeResolutionIndexes,
+  evidence?: readonly (ArgumentEvidence | null)[],
+): number | undefined {
+  if (!site.argumentTypes || !evidence?.some(isSpreadArgument)) return;
+  return expandSpreadArguments({ types: [...site.argumentTypes], evidence }, site, indexes)?.types
+    .length;
+}
+
 function expandSpreadArguments(
   call: CallArguments,
   site: ReferenceSite,

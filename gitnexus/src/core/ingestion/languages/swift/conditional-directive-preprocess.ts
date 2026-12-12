@@ -360,22 +360,38 @@ function scanSwiftConditionalGroups(
   return blankedAny ? parts.join('') : sourceText;
 }
 
+/** Groups close from the inside out. A literal exclusion takes precedence
+ * over an unknown condition, regardless of which group encloses the other. */
+export function swiftBranchLines(source: string) {
+  const conditional = new Set<number>();
+  const inactive = new Set<number>();
+  const collect = (lines: Set<number>) => (first: number, last: number) => {
+    for (let line = first; line <= last; line++) lines.add(line);
+  };
+  scanSwiftConditionalGroups(source, collect(conditional), collect(inactive));
+  for (const line of inactive) conditional.delete(line);
+  return { conditional, inactive };
+}
+
 /** Source lines whose inclusion still depends on the build configuration. */
 export function swiftConditionalLines(source: string): ReadonlySet<number> {
-  const lines = new Set<number>();
-  scanSwiftConditionalGroups(source, (first, last) => {
-    for (let line = first; line <= last; line++) lines.add(line);
-  });
-  return lines;
+  return swiftBranchLines(source).conditional;
 }
 
 /** Declarations in a literal-false branch, or after a literal-true branch,
  * cannot take part in name lookup under any compiler configuration. */
 export function swiftInactiveLines(source: string): ReadonlySet<number> {
+  return swiftBranchLines(source).inactive;
+}
+
+/** A declaration must be available in every build before it can prove
+ * a unique nested type or subscript target. */
+export function swiftUnavailableLines(source: string): ReadonlySet<number> {
   const lines = new Set<number>();
-  scanSwiftConditionalGroups(source, undefined, (first, last) => {
+  const add = (first: number, last: number) => {
     for (let line = first; line <= last; line++) lines.add(line);
-  });
+  };
+  scanSwiftConditionalGroups(source, add, add);
   return lines;
 }
 

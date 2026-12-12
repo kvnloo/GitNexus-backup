@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join, normalize } from 'node:path';
-import { sourcePositions } from './positions.mjs';
+import { compilerDiagnostics, diagnosticForCall, sourcePositions } from './positions.mjs';
 import { compilerReport } from './report.mjs';
+import { compilerPath } from './toolchain.mjs';
 
 const functions = new Set(['FunctionDecl', 'CXXMethodDecl']);
 const invocations = new Set(['CallExpr', 'CXXMemberCallExpr']);
@@ -40,29 +41,9 @@ function declaration(node, source, positions, state) {
 
 const supportedErrors = ['too few arguments', 'too many arguments', 'ambiguous'];
 
-function parseDiagnostics(stderr, file, bytes) {
-  const diagnostics = [];
-  for (const line of stderr.split('\n')) {
-    if (!line.includes('error:')) continue;
-    const [source, row, col, message] = line.split(':');
-    assert.equal(source, file, line);
-    assert.equal(message, ' error', line);
-    const reason = supportedErrors.find((text) => line.includes(text));
-    assert.ok(reason, line);
-    // Clang diagnostic columns are one-based byte positions.
-    let offset = 0;
-    for (let n = 1; n < Number(row); n++) {
-      offset = bytes.indexOf(10, offset) + 1;
-      assert.ok(offset, line);
-    }
-    diagnostics.push({ offset: offset + Number(col) - 1, reason });
-  }
-  return diagnostics;
-}
-
 function compilerTree(root, file, compiler, flags) {
   const result = spawnSync(
-    compiler,
+    compilerPath(compiler),
     [
       ...flags,
       '-fsyntax-only',
@@ -76,7 +57,12 @@ function compilerTree(root, file, compiler, flags) {
     { cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 16 * 1024 * 1024 },
   );
   if (result.error) throw result.error;
-  const diagnostics = parseDiagnostics(result.stderr, file, readFileSync(join(root, file)));
+  const diagnostics = compilerDiagnostics(
+    result.stderr,
+    file,
+    readFileSync(join(root, file)),
+    (line) => supportedErrors.find((text) => line.includes(text)),
+  );
   assert.equal(result.status, diagnostics.length ? 1 : 0, result.stderr);
   return { ast: JSON.parse(result.stdout), diagnostics };
 }
@@ -87,12 +73,8 @@ function rejectedCall(node, file, names, position, diagnostics) {
   if (!names.has(name)) return;
   const start = node.range.begin.offset;
   const end = node.range.end.offset + node.range.end.tokLen;
-  const errors = diagnostics.filter(({ offset }) => start <= offset && offset < end);
-  assert.equal(errors.length, 1, 'Expected one error at ' + file + ':' + position(start));
-  const error = errors[0];
-  assert.ok(!error.used, 'Diagnostic shared by two calls');
-  error.used = true;
-  const status = error.reason === 'ambiguous' ? 'ambiguous' : 'rejected';
+  const reason = diagnosticForCall(diagnostics, start, end, file + ':' + position(start));
+  const status = reason === 'ambiguous' ? 'ambiguous' : 'rejected';
   return { name, file, start: position(start), end: position(end), status };
 }
 

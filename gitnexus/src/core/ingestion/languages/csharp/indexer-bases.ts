@@ -29,11 +29,12 @@ export function beginIndexerBases(filePath: string): IndexerFacts {
 function recordGenericParameters(facts: IndexerFacts, formals?: SyntaxNode): void {
   const owner = formals?.parent;
   if (!owner || !formals) return;
-  const constraints = new Set(
-    owner.namedChildren
-      .filter((child) => child.type === 'type_parameter_constraints_clause')
-      .map((clause) => clause.namedChildren.find((child) => child.type === 'identifier')?.text),
-  );
+  const constraints = new Set<string>();
+  for (const clause of owner.namedChildren) {
+    if (clause.type !== 'type_parameter_constraints_clause') continue;
+    const name = clause.namedChildren.find((child) => child.type === 'identifier');
+    if (name) constraints.add(canonicalName(name.text));
+  }
   const partial = owner.namedChildren.some(
     (child) => child.type === 'modifier' && child.text === 'partial',
   );
@@ -43,7 +44,9 @@ function recordGenericParameters(facts: IndexerFacts, formals?: SyntaxNode): voi
       const name =
         parameter.childForFieldName('name') ??
         parameter.namedChildren.find((child) => child.type === 'identifier');
-      return name ? [[canonicalName(name.text), !partial && !constraints.has(name.text)]] : [];
+      if (!name) return [];
+      const key = canonicalName(name.text);
+      return [[key, !partial && !constraints.has(key)]];
     });
 }
 
@@ -238,12 +241,13 @@ export function isUnconstrainedCsharpParameter(
   scope: ScopeId,
   tree: ScopeTree,
 ): boolean {
+  const key = canonicalName(name);
   const files = basesByTree.get(tree);
   for (let at = tree.getScope(scope); at; at = tree.getParent(at.id)) {
     const parameters = files?.get(at.filePath)?.genericParameters?.[
       `${at.range.startLine}:${at.range.startCol}`
     ];
-    const parameter = parameters?.find(([declared]) => declared === name);
+    const parameter = parameters?.find(([declared]) => declared === key);
     if (parameter) return parameter[1];
   }
   return false;
