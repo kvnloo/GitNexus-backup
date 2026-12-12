@@ -1,0 +1,69 @@
+[
+  {
+    "project": "cpp-overloads",
+    "families": ["pick"],
+    "sites": 4,
+    "edges": 3
+  },
+  {
+    "project": "cpp-members",
+    "families": ["mark"],
+    "sites": 4,
+    "edges": 4
+  },
+  {
+    "project": "cpp-pointer-conversions",
+    "families": ["address"],
+    "sites": 4,
+    "edges": 4
+  },
+  {
+    "project": "cpp-compiler-disagreement",
+    "families": ["address"],
+    "sites": 1,
+    "edges": 0
+  },
+  {
+    "project": "cpp-numeric-conversions",
+    "families": ["choose"],
+    "sites": 4,
+    "edges": 4
+  },
+  {
+    "project": "cpp-reference-receivers",
+    "families": ["read"],
+    "sites": 2,
+    "edges": 2
+  },
+  {
+    "project": "cpp-external-overloads",
+    "families": ["convert"],
+    "sites": 2,
+    "edges": 2
+  },
+  {
+    "project": "cpp-user-conversions",
+    "families": ["promote", "widen", "truth"],
+    "sites": 3,
+    "edges": 3
+  },
+  {
+    "project": "cpp-explicit-condition",
+    "families": ["selectNumber"],
+    "sites": 3,
+    "edges": 3
+  },
+  {
+    "project": "cpp-nested-index",
+    "families": ["read"],
+    "sites": 8,
+    "edges": 8
+  },
+  {
+    "project": "cpp-ambiguous-call",
+    "families": ["choose"],
+    "sites": 2,
+    "edges": 1,
+    "diagnostics": ["ambiguous"]
+  }
+]

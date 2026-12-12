@@ -9,21 +9,14 @@
  * unknown.
  */
 import type { SyntaxNode } from '../../utils/ast-helpers.js';
-import { stripSwiftTypePreservingDecoration, swiftElementType } from './interpret.js';
+import { stripSwiftTypePreservingDecoration } from './interpret.js';
+import { swiftArraySpelling } from './array-spelling.js';
+import { swiftElementClosureCallee, swiftInitializerType } from './binding-initializer.js';
 import { findEnclosingTypeDeclaration } from './receiver-binding.js';
 
 /** The written type of a parameter or annotated local visible from the binder. */
 export type WrittenTypeLookup = (name: string) => string | undefined;
 
-/** Closures whose single parameter is one element of the collection they are called on. */
-const ELEMENT_CLOSURES = new Set([
-  'map',
-  'forEach',
-  'filter',
-  'compactMap',
-  'flatMap',
-  'allSatisfy',
-]);
 const OPTIONAL_ELEMENT_MEMBERS = new Set(['first', 'last']);
 /** A name, qualified name or array sugar, optionally optional: what a binding can carry. */
 const PLAIN_TYPE = /^[[\]\w.]+[?!]?$/;
@@ -105,7 +98,11 @@ function unwrapOptional(type: string, root: SyntaxNode, site: SyntaxNode): strin
 }
 
 function elementOf(type: string | undefined): string | undefined {
-  return type === undefined ? undefined : swiftElementType(type, { kind: 'index' });
+  const array = type && swiftArraySpelling(type);
+  if (!array || array.requiresUnwrap) return undefined;
+  // Only workspace lookup can distinguish a user-defined Array from the
+  // standard collection. Keep its Element projection until that pass.
+  return array.arrayHead ? `${array.container}.Element` : array.element;
 }
 
 function contains(node: SyntaxNode, inner: SyntaxNode): boolean {
@@ -300,16 +297,28 @@ function projectPattern(
   return undefined;
 }
 
+/** Read exactly one layer for `xs?.member` or `xs!.member`. Direct access and
+ * iteration still require a usable collection, and the element can itself be optional. */
+function collectionReceiver(expr: SyntaxNode, lookup: WrittenTypeLookup): string | undefined {
+  const target = expr.childForFieldName('target');
+  const forced = target?.childForFieldName('operation')?.type === 'bang';
+  const name = forced ? target?.childForFieldName('target') : target;
+  if (name?.type === 'array_literal' && !forced) return swiftInitializerType(name)?.text;
+  if (name?.type !== 'simple_identifier') return undefined;
+  const type = lookup(name.text);
+  if (!type || (!forced && !expr.children.some((child) => child.type === '?'))) return type;
+  const wrapped = unwrapOptional(type, rootOf(expr), expr);
+  return wrapped === type ? undefined : wrapped;
+}
+
 /** `name`, `name.first` and `name.last` where `name` has a written type. */
 function expressionType(expr: SyntaxNode, lookup: WrittenTypeLookup): string | undefined {
   if (expr.type === 'simple_identifier') return lookup(expr.text);
+  if (expr.type === 'array_literal') return swiftInitializerType(expr)?.text;
   if (expr.type !== 'navigation_expression') return undefined;
-  const target = expr.childForFieldName('target');
   const member = expr.childForFieldName('suffix')?.childForFieldName('suffix')?.text;
-  if (target?.type !== 'simple_identifier' || !OPTIONAL_ELEMENT_MEMBERS.has(member ?? '')) {
-    return undefined;
-  }
-  const element = elementOf(lookup(target.text));
+  if (!OPTIONAL_ELEMENT_MEMBERS.has(member ?? '')) return undefined;
+  const element = elementOf(collectionReceiver(expr, lookup));
   return element === undefined ? undefined : `${element}?`;
 }
 
@@ -408,14 +417,8 @@ function declarationType(
 
 /** An unannotated closure parameter of `xs.map { x in ... }` is one element of `xs`. */
 function closureType(owner: SyntaxNode, lookup: WrittenTypeLookup): string | undefined {
-  const parameters = owner.childForFieldName('type')?.descendantsOfType('lambda_parameter');
-  const call = owner.parent?.type === 'call_suffix' ? owner.parent.parent : undefined;
-  const callee = call?.firstNamedChild;
-  if (parameters?.length !== 1 || callee?.type !== 'navigation_expression') return undefined;
-  const target = callee.childForFieldName('target');
-  const method = callee.childForFieldName('suffix')?.childForFieldName('suffix')?.text;
-  if (target?.type !== 'simple_identifier' || !ELEMENT_CLOSURES.has(method ?? '')) return undefined;
-  return elementOf(lookup(target.text));
+  const callee = swiftElementClosureCallee(owner);
+  return callee && elementOf(collectionReceiver(callee, lookup));
 }
 
 function rootOf(node: SyntaxNode): SyntaxNode {
@@ -466,5 +469,9 @@ export function derivedPatternType(
   lookup: WrittenTypeLookup,
 ): string | undefined {
   const type = sourceType(owner, identifier, lookup);
-  return type !== undefined && PLAIN_TYPE.test(type) ? type : undefined;
+  if (!type) return undefined;
+  if (PLAIN_TYPE.test(type) || swiftArraySpelling(type)) return type;
+  if (type.endsWith('.Element') && swiftArraySpelling(type.slice(0, -'.Element'.length)))
+    return type;
+  return undefined;
 }

@@ -1,0 +1,58 @@
+[
+  {
+    "project": "csharp-overloads",
+    "families": ["Pick", "Accept"],
+    "sites": 6,
+    "edges": 6
+  },
+  {
+    "project": "csharp-array-extensions",
+    "families": ["Visit", "Collect"],
+    "sites": 4,
+    "edges": 4
+  },
+  {
+    "project": "csharp-constructors",
+    "families": ["Ticket", "Stamp"],
+    "sites": 5,
+    "edges": 5
+  },
+  {
+    "project": "csharp-rejections",
+    "families": ["Stamp", "Read"],
+    "sites": 3,
+    "edges": 0,
+    "diagnostics": ["CS1503", "CS1739", "CS0121"]
+  },
+  {
+    "project": "csharp-index-members",
+    "families": ["Touch", "Missing"],
+    "sites": 3,
+    "edges": 3
+  },
+  {
+    "project": "csharp-receiver-chain",
+    "families": ["Next", "Put"],
+    "sites": 3,
+    "edges": 3
+  },
+  {
+    "project": "csharp-index-extensions",
+    "families": ["Touch", "Marker"],
+    "sites": 2,
+    "edges": 2
+  },
+  {
+    "project": "csharp-lookup",
+    "families": ["Mark", "AddByte"],
+    "sites": 3,
+    "edges": 3
+  },
+  {
+    "project": "csharp-literal-boundaries",
+    "families": ["Box"],
+    "sites": 4,
+    "edges": 2,
+    "diagnostics": ["CS1503", "CS1503"]
+  }
+]

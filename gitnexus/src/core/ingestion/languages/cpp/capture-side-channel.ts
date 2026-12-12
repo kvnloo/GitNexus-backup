@@ -35,6 +35,8 @@ import {
   setCppImplicitObjects,
   type CppImplicitObjectFacts,
 } from './implicit-object.js';
+import { cppIndexDeclarations, type CppIndexDeclaration } from './index-declarations.js';
+import { cppIndexSpecializations, type CppIndexSpecialization } from './index-operand.js';
 import { collectCppUsingDeclarations, type CppUsingDeclaration } from './using-bindings.js';
 import { collectCppAdlSideChannel, applyCppAdlSideChannel, type CppAdlSideChannel } from './adl.js';
 import {
@@ -79,6 +81,8 @@ export interface CppCaptureSideChannel {
   readonly memberLookup: CppMemberLookupSideChannel;
   readonly implicitObjects?: CppImplicitObjectFacts;
   readonly usingDeclarations?: readonly CppUsingDeclaration[];
+  readonly indexDeclarations?: readonly CppIndexDeclaration[];
+  readonly indexSpecializations?: readonly CppIndexSpecialization[];
 }
 
 /**
@@ -94,6 +98,8 @@ export function collectCppCaptureSideChannel(filePath: string): CppCaptureSideCh
   const memberLookup = collectCppMemberLookupSideChannel(filePath);
   const implicitObjects = cppImplicitObjectFacts(filePath);
   const usingDeclarations = collectCppUsingDeclarations(filePath);
+  const indexDeclarations = cppIndexDeclarations(filePath);
+  const indexSpecializations = cppIndexSpecializations(filePath);
 
   const isEmpty =
     adl.argInfoBySite.length === 0 &&
@@ -105,7 +111,7 @@ export function collectCppCaptureSideChannel(filePath: string): CppCaptureSideCh
     twoPhase.dependentPackBaseClasses.length === 0 &&
     memberLookup.baseEdges.length === 0 &&
     memberLookup.memberUsings.length === 0 &&
-    usingDeclarations.length === 0 &&
+    usingDeclarations.length + indexSpecializations.length + indexDeclarations.length === 0 &&
     implicitObjects === undefined;
   if (isEmpty) return undefined;
 
@@ -118,6 +124,8 @@ export function collectCppCaptureSideChannel(filePath: string): CppCaptureSideCh
     memberLookup,
     ...(implicitObjects && { implicitObjects }),
     usingDeclarations,
+    ...(indexDeclarations.length ? { indexDeclarations } : {}),
+    ...(indexSpecializations.length ? { indexSpecializations } : {}),
   };
 }
 

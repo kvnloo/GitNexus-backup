@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { runPipelineFromRepo } from '../../../dist/core/ingestion/pipeline.js';
+import { graphDeclaration } from '../gitnexus-report.mjs';
+
+function span(file, range) {
+  const { startLine, startCol, endLine, endCol } = range;
+  return { file, start: startLine + ':' + startCol, end: endLine + ':' + endCol };
+}
+
+function declaration(def) {
+  assert.ok(def?.declarationRange, 'Binding has no source declaration');
+  const { startLine, startCol } = def.declarationRange;
+  return def.filePath + '#' + startLine + ':' + startCol;
+}
+
+// A construction binds a type in the scope model. Use the selected constructor
+// declaration from the publication callback, before identical edges collapse.
+function callSites(file, site, binding, definitions, publications, graph) {
+  const location = span(file, site.atRange);
+  const name = site.name;
+  const row = { ...location, name };
+  assert.ok(binding, 'Missing binding ' + JSON.stringify(row));
+  const published = publications.get(JSON.stringify(location));
+  // External linkage is recorded as a fallback in the scope model. Require
+  // independent confirmation of the selected definition at publication.
+  if (binding.basis === 'global-name-fallback' && published) {
+    const targets = binding.targetDefIds.map((id) => declaration(definitions.get(id)));
+    const emitted = [...published].map((id) => graphDeclaration(graph.getNode(id)));
+    assert.deepEqual(
+      emitted.toSorted(),
+      targets.toSorted(),
+      'Fallback target at ' + JSON.stringify(row),
+    );
+    return targets.map((target) => ({ ...row, status: 'resolved', target }));
+  }
+  // A receiver fallback records the selected declaration but leaves the
+  // binding ungrounded for semantic rename. The emitted edge is checked
+  // independently against the compiler's caller and callee below.
+  if (binding.status !== 'resolved' && binding.basis !== 'receiver-name-fallback') {
+    const status = binding.status === 'ambiguous' ? 'ambiguous' : 'rejected';
+    return [{ ...row, status }];
+  }
+  if (binding.basis === 'construction' && published) {
+    return [...published].map((id) => ({
+      ...row,
+      status: 'resolved',
+      target: graphDeclaration(graph.getNode(id)),
+    }));
+  }
+  assert.ok(binding.targetDefIds.length, 'Empty binding ' + JSON.stringify(row));
+  return binding.targetDefIds.map((id) => ({
+    ...row,
+    status: 'resolved',
+    target: declaration(definitions.get(id)),
+  }));
+}
+
+function sourceBindings(observation, names, publications, graph) {
+  const { parsedFiles, referenceBindings } = observation;
+  const definitions = new Map(
+    parsedFiles.flatMap((file) => file.localDefs.map((def) => [def.nodeId, def])),
+  );
+  const sites = [];
+  for (const file of parsedFiles) {
+    for (const site of file.referenceSites) {
+      if (site.kind !== 'call' || !names.has(site.name)) continue;
+      sites.push(
+        ...callSites(
+          file.filePath,
+          site,
+          referenceBindings.get(site),
+          definitions,
+          publications,
+          graph,
+        ),
+      );
+    }
+  }
+  return sites;
+}
+
+function publishedCalls(graph, names) {
+  const edges = [];
+  for (const edge of graph.iterRelationshipsByType('CALLS')) {
+    const target = graph.getNode(edge.targetId);
+    const caller = graph.getNode(edge.sourceId);
+    assert.ok(caller && target, 'Missing endpoint for ' + edge.id);
+    if (!names.has(target.properties.name)) continue;
+    edges.push({ from: graphDeclaration(caller), to: graphDeclaration(target) });
+  }
+  return edges;
+}
+
+const callableLabels = new Set(['Method', 'Function', 'Constructor']);
+
+export async function graphReport(root, names) {
+  const observations = [];
+  const publications = new Map();
+  const { graph } = await runPipelineFromRepo(root, () => {}, {
+    onScopeResolved(observation) {
+      observations.push(observation);
+    },
+    onFreeCallSite({ filePath, range, targetId }) {
+      const key = JSON.stringify(span(filePath, range));
+      if (!publications.has(key)) publications.set(key, new Set());
+      publications.get(key).add(targetId);
+    },
+  });
+  assert.ok(observations.length, 'No source bindings for ' + root);
+  const declarations = [];
+  for (const node of graph.nodes) {
+    if (callableLabels.has(node.label) && names.has(node.properties.name))
+      declarations.push({ name: node.properties.name, at: graphDeclaration(node) });
+  }
+  return {
+    producer: 'GitNexus',
+    declarations,
+    sites: observations.flatMap((observation) =>
+      sourceBindings(observation, names, publications, graph),
+    ),
+    edges: publishedCalls(graph, names),
+  };
+}

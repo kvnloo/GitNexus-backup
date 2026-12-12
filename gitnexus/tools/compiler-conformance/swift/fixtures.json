@@ -1,0 +1,45 @@
+[
+  {
+    "project": "swift-written-bindings",
+    "families": ["save"],
+    "sites": 4,
+    "edges": 4
+  },
+  {
+    "project": "swift-overloads",
+    "families": ["load"],
+    "sites": 3,
+    "edges": 2
+  },
+  {
+    "project": "swift-shadowed-array",
+    "families": ["save"],
+    "sites": 3,
+    "edges": 3
+  },
+  {
+    "project": "swift-nested-arrays",
+    "families": ["marker"],
+    "sites": 4,
+    "edges": 4
+  },
+  {
+    "project": "swift-optional-extension",
+    "families": ["save"],
+    "sites": 2,
+    "edges": 2
+  },
+  {
+    "project": "swift-rebound",
+    "families": ["save"],
+    "sites": 6,
+    "edges": 6
+  },
+  {
+    "project": "swift-imported-nested",
+    "families": ["save"],
+    "sites": 2,
+    "edges": 2,
+    "modules": ["Library", "Use"]
+  }
+]

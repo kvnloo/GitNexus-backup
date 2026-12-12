@@ -56,6 +56,36 @@ The GitNexus adapters read source bindings, resolution outcomes and published ca
 2. Translate the native source ranges, declarations, and outcomes into reports. A command-line producer can write JSON using its language's standard library.
 3. Run the comparison and verify that changing one selected target produces a mismatch at the correct source range.
 
+## C, C++, C# and Swift fixtures
+
+Build the CLI with `npm run build` from `gitnexus/`. Run any provider independently. CI runs each in the compiler conformance matrix and includes its source coverage in the CLI report.
+
+| Command | Compiler and language version | What the compiler supplies |
+| --- | --- | --- |
+| `npm run test:conformance:c` | Clang with C17 | Declaration IDs, file-local or external linkage, calls through prototypes and argument-count diagnostics |
+| `npm run test:conformance:cpp` | Clang++ and G++ with C++20 | Overload and member selections, ambiguity, and a cross-compiler check for braced zero |
+| `npm run test:conformance:csharp` | .NET SDK 8 or newer with C# 12 | Roslyn symbols for calls, reduced extension methods, explicit constructors and compiler diagnostics |
+| `npm run test:conformance:swift` | Swift 6.4.3 with JSON AST output | Declaration identities and calls after type checking, including subscripts, shadowed bindings and imports between source modules |
+
+The runners use the compilers on `PATH` and never execute fixture programs. Clang must support JSON AST dumps. The C# runner builds the reporter in a temporary directory, using Roslyn from the installed SDK with package sources disabled. Swift compiles any listed modules in order in a temporary directory. The Swift package manifest is input to GitNexus and is never run.
+
+### Add a case
+
+1. Create a self-contained source directory under `test/fixtures/compiler-conformance/` named `<provider>-<case>`. Use `c`, `cpp`, `csharp` or `swift` for the provider.
+2. Register it in the provider's `fixtures.json`. Pick callable families by source name. Include every declaration and call of a selected name in the project. Give each call an enclosing named function or method. For example, [the C++ overload fixture](../../test/fixtures/compiler-conformance/cpp-overloads) has four calls and three distinct caller-to-callee pairs.
+3. Run the provider command. Compare the compiler's selected declarations with the expected language behavior before changing counts. Counts guard against silently losing cases. Each target comes from the compiler on every run.
+4. Run `node --test tools/compiler-conformance/native/controls.test.mjs` when changing the comparison. These tests deliberately swap overloads, remove calls and change a rejection to an ambiguity.
+
+```json
+{ "project": "cpp-overloads", "families": ["pick"], "sites": 4, "edges": 3 }
+```
+
+Both tools enumerate the selected families independently. The comparison checks declaration locations, full call ranges, outcomes, target declarations and the published `CALLS` pairs. Two calls on the same line can have different targets. Two calls with the same caller and target have distinct ranges and share one edge. Columns count UTF-16 code units. A missing tool, missing project, unexpected diagnostic or disagreement fails the run.
+
+For negative cases, `diagnostics` lists the expected diagnostics including repetitions. C and C++ use Clang's recovery expressions for too few arguments, too many arguments and ambiguous calls. C# uses Roslyn diagnostic codes. Swift fixtures require successful type checking. For a Swift package, list each module name in `modules` in dependency order and place its files in `Sources/<name>/`. The Swift collector currently selects parenthesized calls to source functions and methods. The C and C++ collectors use direct calls and source declarations, with function bodies in translation units and prototypes allowed in headers.
+
+In [the C++ disagreement fixture](../../test/fixtures/compiler-conformance/cpp-compiler-disagreement), GCC and Clang choose different overloads for `address(int{})`. Each compiler evaluates a separate `static_assert`. GitNexus must leave the call unresolved and publish no edge. A change in either compiler's answer requires revisiting that case.
+
 ## Java fixtures
 
 To add a call-resolution case, put a self-contained Java project under `gitnexus/test/fixtures/compiler-conformance/java-<case>/`. Write the Java source exactly as it should be analyzed. The runner discovers the directory and sends the same source to JDK 21 and the production GitNexus ingestion pipeline. Each project gets an isolated javac task in one JVM. A single project can exercise several distinct calls on the same line.

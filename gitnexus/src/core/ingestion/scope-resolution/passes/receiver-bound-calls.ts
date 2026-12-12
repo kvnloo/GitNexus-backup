@@ -60,6 +60,8 @@
  * resolved to a wrong target.
  */
 
+import { indexAccessRoute, IndexOperandCheck } from './index-access.js';
+import { rejectedIndexSiteKey } from '../reference-site-skip.js';
 import { declaredNamespaceValue } from '../scope/published-namespace-member.js';
 import type {
   CallResultAssignmentSite,
@@ -111,12 +113,15 @@ import { constructionSiteReason } from './free-call-fallback.js';
 import { bindQualifiedCalleeResolver } from './imported-return-types.js';
 import type { CalleeIdSink } from '../graph-bridge/callee-id-sink.js';
 import {
+  elementOfIndexStep,
   foldReceiverChainPosition,
   classOfQualifiedTypeSpelling,
   resolveCompoundReceiverClass,
   resolveCompoundReceiverTyped,
   methodResultForBinding,
   type FoldedReceiverPosition,
+  type TypedCompoundReceiver,
+  type IndexedElement,
 } from '../passes/compound-receiver.js';
 import {
   erasedTypeApplication,
@@ -137,12 +142,14 @@ import {
   narrowOverloadCandidates,
   narrowOverloadCandidatesOrUnknown,
   isOverloadAmbiguousAfterNormalization,
+  suppressionReasonForOverload,
 } from './overload-narrowing.js';
-import type {
-  ResolutionOutcomeRecorder,
-  ResolutionSuppressionReason,
+import {
+  classifyReceiverShape,
+  type ReceiverOrigin,
+  type ResolutionOutcomeRecorder,
+  type ResolutionOutcome,
 } from '../resolution-outcome.js';
-import { classifyReceiverShape } from '../resolution-outcome.js';
 import {
   callSuppressionIdentities,
   callResultBindingKey,
@@ -152,8 +159,8 @@ import {
   selectedCallKey,
   type CallOutcomeContext,
 } from './provider-call-outcome.js';
-import type { ReceiverOrigin } from '../resolution-outcome.js';
 import { decodeReceiverChain } from '../../utils/receiver-chain-codec.js';
+import { stripTrailingTypeArguments } from '../../utils/qualified-name.js';
 import type { DecodedReceiverChain } from '../../utils/receiver-chain-codec.js';
 import {
   sourceBindingForDefinition,
@@ -217,20 +224,160 @@ function lastTopLevelDot(text: string): number {
 }
 
 /** The type a selected producer's result has after the receiver chain's
- *  trailing index steps (`make()[0][1]`): one `elementTypeOf` peel per step.
- *  Undefined when a step has no element route. A chain without trailing index
- *  steps returns `returned` unchanged. */
+ *  trailing index steps (`make()[0][1]`): one {@link elementOfIndexStep} per
+ *  step, each read where the previous type was declared. Undefined when a step
+ *  has no element. A chain without trailing index steps returns `returned`
+ *  unchanged, at the scope it was declared in. */
 function elementAfterTrailingIndexSteps(
-  returned: string,
-  receiverChain: ReferenceSite['receiverChain'],
-  elementTypeOf: ScopeResolver['elementTypeOf'],
-): string | undefined {
-  const steps = decodeReceiverChain(receiverChain)?.steps ?? [];
-  let type: string | undefined = returned;
-  for (let i = steps.length - 1; i >= 0 && steps[i]!.kind === 'index'; i--) {
-    type = type === undefined ? undefined : elementTypeOf?.(type, { kind: 'index' });
+  returned: TypeRef,
+  input: SiteReceiverInput,
+  validating = false,
+): IndexedElement | undefined {
+  const { site, chain, scopes, index, options } = input;
+  if (chain?.truncated) return undefined;
+  const steps = chain?.steps ?? [];
+  let start = steps.length;
+  while (start > 0 && steps[start - 1]?.kind === 'index') start--;
+
+  let type: IndexedElement | undefined = {
+    spelling: returned.declaredSpelling ?? returned.rawName,
+    scope: returned.declaredAtScope,
+  };
+  let fromSubscript = false;
+  // The operand ordinal belongs to the whole receiver, including the indexes
+  // before the producer call. Consume the trailing operands in source order.
+  let indexOrdinal = steps.slice(0, start).filter((step) => step.kind === 'index').length;
+  for (const step of steps.slice(start)) {
+    if (step.kind !== 'index' || type === undefined) return undefined;
+    const position = fromSubscript ? undefined : returned.lookupPosition;
+    const indexRoute = indexAccessRoute(
+      step.operand,
+      site,
+      scopes,
+      { declaredAtScope: type.scope, lookupPosition: position },
+      options.indexOperandCheck,
+      validating,
+    );
+    type = elementOfIndexStep(type.spelling, type.scope, position, scopes, index, {
+      ...options,
+      elementTypeOf: validating ? input.validate : options.elementTypeOf,
+      indexOrdinal,
+      indexRoute,
+    });
+    indexOrdinal++;
+    fromSubscript ||= type?.fromSubscript === true;
   }
-  return type;
+  return type === undefined || !fromSubscript ? type : { ...type, fromSubscript: true };
+}
+
+type FoldOptions = NonNullable<Parameters<typeof foldReceiverChainPosition>[4]>;
+
+function classOfProducedElement(
+  spelling: string,
+  returned: TypeRef,
+  scopes: ScopeResolutionIndexes,
+  options: FoldOptions,
+): SymbolDefinition | undefined {
+  const lookup = {
+    purpose: 'type' as const,
+    position: returned.lookupPosition,
+    qualifiedTypeSpellings: options.qualifiedTypeSpellings,
+  };
+  if (spelling !== (returned.declaredSpelling ?? returned.rawName) && spelling.includes('.')) {
+    const qualified = classOfQualifiedTypeSpelling(
+      {
+        rawName: spelling,
+        declaredSpelling: spelling,
+        declaredAtScope: returned.declaredAtScope,
+        lookupPosition: returned.lookupPosition,
+        lookupPurpose: 'type',
+        source: 'annotation',
+      },
+      scopes,
+      options.qualifiedTypeLookupSpelling,
+      { ...lookup, onNameFallback: options.onNameFallback },
+      options.namespaceMemberVisible,
+    );
+    // A qualified miss is conclusive at the producer's declaration.
+    if (qualified !== undefined) return qualified ?? undefined;
+  }
+  return resolveClassBindingForName(
+    returned.declaredAtScope,
+    spelling,
+    scopes,
+    options.stripTypePreservingDecoration,
+    lookup,
+  );
+}
+
+interface SiteReceiverInput {
+  readonly site: ReferenceSite & {
+    readonly explicitReceiver: NonNullable<ReferenceSite['explicitReceiver']>;
+  };
+  readonly chain: DecodedReceiverChain | undefined;
+  readonly scopes: ScopeResolutionIndexes;
+  readonly index: WorkspaceResolutionIndex;
+  readonly options: FoldOptions;
+  readonly validate: ScopeResolver['indexValidationElementType'];
+  readonly usesProducer: boolean;
+  readonly returned?: TypeRef;
+}
+
+/** A validation hook may inspect intermediate types without supplying a new
+ * dispatch target. Only a proven rejection can affect normal resolution. */
+function resolveSiteReceiver(input: SiteReceiverInput): TypedCompoundReceiver | undefined {
+  const { site, chain, scopes, index, options, validate, usesProducer, returned } = input;
+  const check = options.indexOperandCheck;
+  if (check?.rejected) return undefined;
+  if (check && chain && validate) {
+    if (returned) elementAfterTrailingIndexSteps(returned, input, true);
+    else
+      foldReceiverChainPosition(chain, site.inScope, scopes, index, {
+        ...options,
+        elementTypeOf: validate,
+        onNameFallback: undefined,
+        validatingIndexOperands: true,
+      });
+    if (check.blocksMemberLookup) return undefined;
+    check.finishValidation();
+  }
+  if (!usesProducer)
+    return resolveCompoundReceiverTyped(
+      site.explicitReceiver.name,
+      site.inScope,
+      scopes,
+      index,
+      options,
+    );
+  if (!returned) return undefined;
+  const produced = elementAfterTrailingIndexSteps(returned, input);
+  if (!produced) return undefined;
+  const { spelling } = produced;
+  const origin = produced.fromSubscript
+    ? { ...returned, declaredAtScope: produced.scope, lookupPosition: undefined }
+    : returned;
+  const def = produced.definition ?? classOfProducedElement(spelling, origin, scopes, options);
+  if (def) return { def, declaredSpelling: spelling };
+}
+
+function unresolvedReceiverOutcome(
+  site: ReferenceSite & { readonly kind: 'call' | 'read' | 'write' },
+  filePath: string,
+  chain: DecodedReceiverChain | undefined,
+  receiverOrigin: ReceiverOrigin,
+): ResolutionOutcome {
+  return {
+    kind: 'suppressed',
+    reason: 'receiver-unresolved',
+    candidateIds: [],
+    phase: 'receiver-bound-calls',
+    filePath,
+    name: site.name,
+    range: site.atRange,
+    siteKind: site.kind,
+    receiverShape: classifyReceiverShape(chain),
+    receiverOrigin,
+  };
 }
 
 type ReceiverBoundProviderSubset = Pick<
@@ -240,9 +387,14 @@ type ReceiverBoundProviderSubset = Pick<
   | 'fieldFallbackOnMethodLookup'
   | 'collapseMemberCallsByCallerTarget'
   | 'elementTypeOf'
+  | 'indexValidationElementType'
+  | 'indexedTypeName'
+  | 'subscriptMemberName'
+  | 'isGlobalNameFallbackPlausible'
   | 'unionMembersOf'
   | 'hoistTypeBindingsToModule'
   | 'reportedUnboundReceiverNames'
+  | 'reportUnboundReceiverCalls'
   | 'hoistedTypeBindingsRequireOwner'
   | 'stripReceiverCastExpressions'
   | 'castsAreTypeAssertions'
@@ -251,11 +403,13 @@ type ReceiverBoundProviderSubset = Pick<
   | 'stripTypePreservingDecoration'
   | 'qualifiedTypeLookupSpelling'
   | 'resolveQualifiedReceiverMember'
+  | 'resolveExternalReceiverMember'
   | 'namespaceReceiverPaths'
   | 'namespaceBindingIdentity'
   | 'namespaceSkipsEnclosingClasses'
   | 'createReceiverNamespaceResolver'
   | 'selectReceiverTypeOwner'
+  | 'resolveDeclaredReceiverMember'
   | 'resolveReceiverMember'
   | 'invocationRejection'
   | 'receiverMemberLookupCoversAllCalls'
@@ -344,6 +498,7 @@ export interface ReceiverOriginEvidence {
   readonly foldChainPosition?: (
     chain: DecodedReceiverChain,
     inScope: ScopeId,
+    indexOperandPosition?: TypeRef['lookupPosition'],
   ) => FoldedReceiverPosition | undefined;
   /** Does the program declare anything by this simple name? A program member
    *  can be the target of a call on a LIBRARY type wherever the language lets
@@ -398,10 +553,11 @@ export function buildReceiverOriginEvidence(input: {
     // step against the wrong owner. Resolution tolerates that (a wrong owner
     // that is a program class is still checked against its members); an
     // `external` verdict built on it would not be checked at all.
-    foldChainPosition: (chain, inScope) =>
+    foldChainPosition: (chain, inScope, indexOperandPosition) =>
       foldReceiverChainPosition(chain, inScope, scopes, index, {
         ...foldOptions,
         hoistTypeBindingsToModule: false,
+        indexOperandPosition,
       }),
     programDeclaresName: (name) =>
       (declaredNames ??= indexDeclaredNames(scopes, input.graph)).has(name),
@@ -578,6 +734,7 @@ export function classifyReceiverOrigin(
   memberName: string,
   scopes: ScopeResolutionIndexes,
   evidence: ReceiverOriginEvidence = {},
+  indexOperandPosition?: TypeRef['lookupPosition'],
 ): ReceiverOrigin {
   // The chain's base is authoritative. Without one, take the head of the
   // receiver text up to the first member/call punctuation.
@@ -597,7 +754,7 @@ export function classifyReceiverOrigin(
     decoded.steps.length > 0 &&
     evidence.foldChainPosition !== undefined
   ) {
-    const position = evidence.foldChainPosition(decoded, inScope);
+    const position = evidence.foldChainPosition(decoded, inScope, indexOperandPosition);
     if (
       position !== undefined &&
       position.def === undefined &&
@@ -792,6 +949,9 @@ interface ReceiverBoundOptions {
   readonly externalReceiverNames?: ReadonlySet<string>;
   /** `LanguageProvider.isExternalModuleSpecifier`. Same contract again. */
   readonly isExternalModuleSpecifier?: (specifier: string) => boolean;
+  /** The provider's opaque workspace config, for its visibility rule when an
+   *  index step checks whether the program declares a container's type (#4461). */
+  readonly resolutionConfig?: unknown;
   /** The generic arguments each heritage clause instantiated its base with,
    *  from the passes that emitted those heritage edges — the inheritance
    *  pre-pass, and the language resolvers that emit their own (Rust `impl T
@@ -813,6 +973,28 @@ function isReceiverSite(site: ReferenceSite): site is ReferenceSite & {
     site.explicitReceiver !== undefined &&
     (site.kind === 'call' || site.kind === 'read' || site.kind === 'write')
   );
+}
+
+function reportsUnboundReceiver(
+  provider: ReceiverBoundProviderSubset,
+  receiverName: string,
+  site: ReferenceSite,
+): boolean | undefined {
+  return (
+    provider.reportedUnboundReceiverNames?.has(receiverName) ||
+    (site.kind === 'call' && provider.reportUnboundReceiverCalls)
+  );
+}
+
+/** A dot in a type argument qualifies that argument, not the receiver's outer type. */
+function receiverQualifier(
+  raw: string | undefined,
+  unionOwner: SymbolDefinition | undefined,
+): string | undefined {
+  if (unionOwner || !raw?.includes('.')) return undefined;
+  const outer = stripTrailingTypeArguments(raw);
+  const dot = outer.indexOf('.');
+  return dot < 0 ? undefined : outer.slice(0, dot);
 }
 
 function emitReceiverBoundCallsInPass(
@@ -1201,6 +1383,34 @@ function emitReceiverBoundCallsInPass(
     simpleTypeOwners?.set(ref, owner ?? null);
     return owner;
   };
+  // An index step takes a workspace-wide unique-name match for a container's
+  // type as the program's own type only when the language's visibility rule
+  // says the indexing file can see it (#4461). A module import can expose a
+  // container declaration without introducing an individual name binding.
+  const isGlobalNameFallbackPlausible = provider.isGlobalNameFallbackPlausible;
+  const parsedFileByPath =
+    provider.indexedTypeName === undefined || isGlobalNameFallbackPlausible === undefined
+      ? undefined
+      : new Map(parsedFiles.map((file) => [file.filePath, file]));
+  const indexedTypeVisible =
+    parsedFileByPath === undefined || isGlobalNameFallbackPlausible === undefined
+      ? undefined
+      : (fromScope: ScopeId, candidate: SymbolDefinition): boolean => {
+          const callerParsed = parsedFileByPath.get(
+            scopes.scopeTree.getScope(fromScope)?.filePath ?? '',
+          );
+          if (callerParsed === undefined) return false;
+          const name = candidate.qualifiedName ?? '';
+          return isGlobalNameFallbackPlausible({
+            scopes,
+            callerParsed,
+            candidate,
+            resolutionConfig: options.resolutionConfig,
+            parsedFileOf: (filePath) => parsedFileByPath.get(filePath),
+            site: { name: name.slice(name.lastIndexOf('.') + 1), inScope: fromScope },
+          });
+        };
+  const resolveReceiverMember = provider.resolveReceiverMember;
   const receiverBindingIsStatic = (binding: TypeRef): boolean | undefined => {
     const id = resolveCallerGraphId(binding.declaredAtScope, scopes, nodeLookup);
     return id === undefined ? undefined : graph.getNode(id)?.properties.isStatic;
@@ -1217,6 +1427,14 @@ function emitReceiverBoundCallsInPass(
     namespaceSkipsEnclosingClasses: provider.namespaceSkipsEnclosingClasses,
     hoistTypeBindingsToModule,
     hoistedTypeBindingsRequireOwner: provider.hoistedTypeBindingsRequireOwner === true,
+    indexedTypeName: provider.indexedTypeName,
+    subscriptMemberName: provider.subscriptMemberName,
+    resolveIndexedMember:
+      provider.subscriptMemberName === undefined || resolveReceiverMember === undefined
+        ? undefined
+        : (owner: SymbolDefinition, name: string, site: ReferenceSite) =>
+            resolveReceiverMember(owner, name, site, scopes, model),
+    indexedTypeVisible,
     lookupOwnedMethods: (ownerId: string, memberName: string) =>
       model.methods.lookupAllByOwner(ownerId, memberName),
     stripReceiverCastExpressions: provider.stripReceiverCastExpressions === true,
@@ -2056,9 +2274,8 @@ function emitReceiverBoundCallsInPass(
         `${receiverName}.${memberName}`,
       );
 
-      const baseName =
-        decodeReceiverChain(site.receiverChain)?.baseReceiverName ??
-        receiverName.split(/[.([\s]/, 1)[0];
+      const decodedChain = decodeReceiverChain(site.receiverChain);
+      const baseName = decodedChain?.baseReceiverName ?? receiverName.split(/[.([\s]/, 1)[0];
 
       if (
         site.kind === 'call' &&
@@ -2376,78 +2593,56 @@ function emitReceiverBoundCallsInPass(
             : options.selectedCalls?.get(selectedCallKey(parsed.filePath, producer.range));
         const returned =
           selected == null ? undefined : index.declaredReturnTypeByCallableId.get(selected.nodeId);
-        // Index steps after the producer (`make()[0].m()`) read an element of
-        // its result: one `elementTypeOf` peel per step, or no type at all.
-        const declaredReturn =
-          returned === undefined ? undefined : (returned.declaredSpelling ?? returned.rawName);
-        const producedSpelling =
-          declaredReturn === undefined
-            ? undefined
-            : elementAfterTrailingIndexSteps(
-                declaredReturn,
-                site.receiverChain,
-                provider.elementTypeOf,
-              );
-        // A peeled dotted element (`Outer.Inner[]` → `Outer.Inner`) is a
-        // qualified spelling written where the return type was declared, so it
-        // takes the provider's qualified route from that declaration, exactly as
-        // an indexed parameter, local or field of that spelling does; the
-        // route's refusal (`null`) is final, with no simple-name retry. Without
-        // the hook, or when it supplies no qualified spelling, the lookup is
-        // unchanged.
-        const qualifiedElement =
-          returned === undefined ||
-          producedSpelling === undefined ||
-          producedSpelling === declaredReturn ||
-          !producedSpelling.includes('.')
-            ? undefined
-            : classOfQualifiedTypeSpelling(
-                {
-                  rawName: producedSpelling,
-                  declaredSpelling: producedSpelling,
-                  declaredAtScope: returned.declaredAtScope,
-                  lookupPosition: returned.lookupPosition,
-                  lookupPurpose: 'type',
-                  source: 'annotation',
-                },
+        const indexOperandCheck = IndexOperandCheck.forChain(decodedChain, site.name);
+        let resolved = resolveSiteReceiver({
+          site,
+          chain: decodedChain,
+          scopes,
+          index,
+          options: {
+            ...fileCompoundOpts,
+            receiverChain: site.receiverChain,
+            subscriptSite: site,
+            indexOperandPosition: site.atRange,
+            indexOperandCheck,
+            // A receiver that is not a producer call may read a bound method's inferred result.
+            ...(producer === undefined
+              ? {
+                  invokedMethodResult: nestedMethodResult(site),
+                  inferBoundMethodResults: resultForReceiver(site),
+                }
+              : {}),
+          },
+          validate: provider.indexValidationElementType,
+          usesProducer: producer !== undefined,
+          returned,
+        });
+        if (indexOperandCheck?.blocksMemberLookup) {
+          // Other members and producer calls can start at the same position.
+          handledSites.add(rejectedIndexSiteKey(siteKey, site));
+          options.recordResolutionOutcome?.(
+            unresolvedReceiverOutcome(
+              site,
+              parsed.filePath,
+              decodedChain,
+              classifyReceiverOrigin(
+                decodedChain,
+                site.inScope,
+                receiverName,
+                site.name,
                 scopes,
-                provider.qualifiedTypeLookupSpelling,
-                {
-                  position: returned.lookupPosition,
-                  purpose: 'type',
-                  onNameFallback,
-                  qualifiedTypeSpellings: provider.resolveQualifiedTypeSpellings === true,
-                },
-                namespaceMemberVisible,
-              );
-        const returnedClass =
-          returned === undefined || producedSpelling === undefined
-            ? undefined
-            : qualifiedElement === undefined
-              ? resolveClassBindingForName(
-                  returned.declaredAtScope,
-                  producedSpelling,
-                  scopes,
-                  provider.stripTypePreservingDecoration,
-                  {
-                    purpose: 'type',
-                    position: returned.lookupPosition,
-                    qualifiedTypeSpellings: provider.resolveQualifiedTypeSpellings === true,
-                  },
-                )
-              : (qualifiedElement ?? undefined);
-        let resolved: ReturnType<typeof resolveCompoundReceiverTyped>;
-        if (producer === undefined) {
-          const foldOptions = { ...fileCompoundOpts, receiverChain: site.receiverChain };
-          // A stored union such as self._server can reach the same member on every arm.
-          resolved =
-            resolveCompoundReceiverTyped(receiverName, site.inScope, scopes, index, {
-              ...foldOptions,
-              invokedMethodResult: nestedMethodResult(site),
-              inferBoundMethodResults: resultForReceiver(site),
-            }) ?? unionReceiverSharingMember(parsed.filePath, site, memberName, foldOptions);
-        } else if (returnedClass !== undefined) {
-          resolved = { def: returnedClass, declaredSpelling: producedSpelling };
+                receiverOriginEvidence,
+                site.atRange,
+              ),
+            ),
+          );
+          continue;
+        }
+        if (producer === undefined && resolved === undefined) {
+          resolved = unionReceiverSharingMember(parsed.filePath, site, memberName, {
+            ...fileCompoundOpts,
+            receiverChain: site.receiverChain,
+          });
         }
         if (producer !== undefined && resolved === undefined) {
           // Defer without claiming the shared start-position key: the inner
@@ -2477,13 +2672,8 @@ function emitReceiverBoundCallsInPass(
           });
           continue;
         }
-        const currentClass = resolved?.def;
-        compoundReceiverUnresolved = currentClass === undefined;
-        if (
-          resolved !== undefined &&
-          currentClass !== undefined &&
-          emitFoldedMember(currentClass, resolved.declaredSpelling)
-        ) {
+        compoundReceiverUnresolved = resolved === undefined;
+        if (resolved && emitFoldedMember(resolved.def, resolved.declaredSpelling)) {
           continue;
         }
       }
@@ -2767,10 +2957,11 @@ function emitReceiverBoundCallsInPass(
         handledSites.add(siteKey);
         continue;
       }
-      if (declared || provider.resolveQualifiedReceiverMember !== undefined) {
+      const extension = declared ?? provider.resolveExternalReceiverMember?.(site, scopes);
+      if (extension || provider.resolveQualifiedReceiverMember !== undefined) {
         sourceBindingGrounded = true;
         const memberDef =
-          declared ??
+          extension ??
           provider.resolveQualifiedReceiverMember?.(
             receiverName,
             memberName,
@@ -2975,6 +3166,18 @@ function emitReceiverBoundCallsInPass(
       const typeRef = findReceiverTypeBinding(site.inScope, receiverName, scopes, {
         position: site.atRange,
       });
+      const handleDeclaredMember = (ref: TypeRef): boolean => {
+        const result = provider.resolveDeclaredReceiverMember?.(ref, memberName, site, scopes);
+        if (result?.kind !== 'resolved')
+          return suppressProviderResult(result, site, parsed.filePath);
+        if (!suppressSelectedInvocation(parsed.filePath, site, result.definition)) {
+          providerSelectedMember = true;
+          emitResolvedMember(result.definition);
+        }
+        handledSites.add(siteKey);
+        return true;
+      };
+      if (typeRef && handleDeclaredMember(typeRef)) continue;
       // A union (`server: AsyncServer | SyncServer`) names no single class, so
       // none of the cases below can type it and no arm is ever picked. When
       // every arm reaches one declaration of the member, the receiver is typed
@@ -2982,7 +3185,8 @@ function emitReceiverBoundCallsInPass(
       // (`models.A | models.B`, `typing.Union[A, B]`) must not be read as a
       // namespace chain by Case 3 / 3b first.
       const unionOwner = unionOwnerAt(typeRef, parsed.filePath, site, memberName);
-      if (typeRef !== undefined && unionOwner === undefined && typeRef.rawName.includes('.')) {
+      const chainHead = receiverQualifier(typeRef?.rawName, unionOwner);
+      if (typeRef !== undefined && chainHead !== undefined) {
         sourceBindingGrounded = true;
         const [nsName, ...classNameParts] = typeRef.rawName.split('.');
         const className = classNameParts.join('.');
@@ -2998,9 +3202,7 @@ function emitReceiverBoundCallsInPass(
             )
           : undefined;
         const targetFiles3 = walkChains
-          ? chainDef3 === undefined
-            ? undefined
-            : [chainDef3.filePath]
+          ? chainDef3 && [chainDef3.filePath]
           : namespaceTargets.get(nsName);
         if (targetFiles3 !== undefined && className.length > 0) {
           let found3 = false;
@@ -3099,10 +3301,6 @@ function emitReceiverBoundCallsInPass(
       // Also handles compound member-call rawNames (`city → addr.get_city()`)
       // where the rawName includes both `.` and `()` — Ruby's
       // member-call-return captures produce this shape.
-      const chainHead =
-        typeRef !== undefined && unionOwner === undefined && typeRef.rawName.includes('.')
-          ? (typeRef.rawName.split('.', 1)[0] ?? '')
-          : undefined;
       if (typeRef !== undefined && chainHead !== undefined && !namespaceTargets.has(chainHead)) {
         sourceBindingGrounded = true;
         // Try the plain dotted-field walk first — covers property /
@@ -3150,7 +3348,7 @@ function emitReceiverBoundCallsInPass(
       }
 
       // ── Case 4: simple typeBinding (`u: U`) ──────────────────────
-      if (typeRef !== undefined && (unionOwner !== undefined || !typeRef.rawName.includes('.'))) {
+      if (typeRef !== undefined && chainHead === undefined) {
         sourceBindingGrounded = true;
         // An awaitable WRAPPER spelling (`Future<User>`, kept whole by the
         // language so the un-awaited value is not typed as its result) names
@@ -3266,7 +3464,11 @@ function emitReceiverBoundCallsInPass(
             scopes,
             index,
             // Group A, same reasoning as Case 0 above.
-            { ...fileCompoundOpts, receiverChain: site.receiverChain },
+            {
+              ...fileCompoundOpts,
+              receiverChain: site.receiverChain,
+              indexOperandPosition: site.atRange,
+            },
           );
         }
         // A context-only or qualified type could not resolve to a visible
@@ -3281,6 +3483,12 @@ function emitReceiverBoundCallsInPass(
             kind: 'suppressed',
             reason: 'receiver-unresolved',
             candidateIds: [],
+            callerId: resolveCallerGraphId(
+              site.callerScope ?? site.inScope,
+              scopes,
+              nodeLookup,
+              site.atRange,
+            ),
             phase: 'receiver-bound-calls',
             filePath: parsed.filePath,
             name: site.name,
@@ -3946,34 +4154,11 @@ function emitReceiverBoundCallsInPass(
               bindsQualifiedCallable(typeRef)))) &&
         provider.isModuleExportAssignment?.(site, scopes, parsed) !== true
       ) {
-        // Decoded once: both the shape census and the origin classifier read the
-        // same chain, and this is inside the drop guard so a resolved site pays
-        // nothing.
-        const decodedChain = decodeReceiverChain(site.receiverChain);
-        options.recordResolutionOutcome?.({
-          kind: 'suppressed',
-          reason: 'receiver-unresolved',
-          candidateIds: [],
-          phase: 'receiver-bound-calls',
-          filePath: parsed.filePath,
-          name: site.name,
-          range: site.atRange,
-          // The gate above tests the receiver's punctuation, not the site's
-          // kind, so property reads and writes with a compound receiver are
-          // recorded here too. Carry the kind so a consumer can separate a
-          // dropped CALL from a dropped property access.
-          siteKind: site.kind,
-          // Structural, from the AST-derived chain the emitter minted — never
-          // re-derived from the source line.
-          // `decodeReceiverChain` opens with a non-string guard, so the
-          // undefined case needs no ternary here.
-          receiverShape: classifyReceiverShape(decodedChain),
-          // Whether anything was actually lost. An external target has no node
-          // to point at, so its absence is completeness, not uncertainty — but
-          // ONLY positive evidence from the language provider may say so.
-          // Everything the index cannot demonstrate stays `unknown` and keeps
-          // hedging.
-          receiverOrigin:
+        options.recordResolutionOutcome?.(
+          unresolvedReceiverOutcome(
+            site,
+            parsed.filePath,
+            decodedChain,
             receiverNamespace?.callResultOrigin.isDefinite === false
               ? 'unknown'
               : classifyReceiverOrigin(
@@ -3983,8 +4168,10 @@ function emitReceiverBoundCallsInPass(
                   site.name,
                   scopes,
                   receiverOriginEvidence,
+                  site.atRange,
                 ),
-        });
+          ),
+        );
       }
 
       // DART-11: a bare receiver whose nearest binder declares it WITHOUT a
@@ -4024,7 +4211,7 @@ function emitReceiverBoundCallsInPass(
             range: site.atRange,
             siteKind: site.kind,
           });
-        } else if (provider.reportedUnboundReceiverNames?.has(receiverName)) {
+        } else if (reportsUnboundReceiver(provider, receiverName, site)) {
           options.recordResolutionOutcome({
             kind: 'suppressed',
             reason: 'receiver-unresolved',
@@ -4141,9 +4328,11 @@ function pickReceiverOverload(
   site: ParsedFile['referenceSites'][number],
   provider: ReceiverBoundProviderSubset,
 ): SymbolDefinition | typeof OVERLOAD_AMBIGUOUS | undefined {
+  const rank = provider.conversionRankFn;
   const candidates = narrowOverloadCandidatesOrUnknown(overloads, site.arity, site.argumentTypes, {
     argumentTypeClasses: site.argumentTypeClasses,
-    conversionRankFn: provider.conversionRankFn,
+    conversionRankFn:
+      overloads.length === 1 && rank?.rankOverloadedReceiversOnly ? undefined : rank,
     conversionOnlyArgTypePrefixes: provider.conversionOnlyArgTypePrefixes,
     constraintCompatibility: provider.constraintCompatibility,
   });
@@ -4469,20 +4658,14 @@ function recordReceiverOverloadSuppression(
     },
   );
   const candidates = narrowed.length ? narrowed : overloads;
-  let reason: ResolutionSuppressionReason;
+  const reason = suppressionReasonForOverload(narrowed, site.arity, {
+    unresolved,
+    conversionRankFn: provider.conversionRankFn,
+    argumentTypes: site.argumentTypes,
+  });
   let status: 'unresolved' | 'blocked' | 'ambiguous' = 'ambiguous';
-  if (unresolved) {
-    reason = 'overload-unknown';
-    status = 'unresolved';
-  } else if (!narrowed.length) {
-    reason = 'overload-inapplicable';
-    status = 'blocked';
-  } else if (isOverloadAmbiguousAfterNormalization(candidates, site.arity))
-    reason = 'overload-ambiguous-normalization';
-  else
-    reason = hasConversionRankingSignal(site, provider)
-      ? 'conversion-rank-tied'
-      : 'overload-ambiguous';
+  if (reason === 'overload-unknown') status = 'unresolved';
+  else if (reason === 'overload-inapplicable') status = 'blocked';
   recordSourceBinding?.(site, {
     status,
     targetDefIds: candidates.map((candidate) => candidate.nodeId),
@@ -4504,15 +4687,4 @@ function recordReceiverOverloadSuppression(
       candidates,
     ),
   });
-}
-
-function hasConversionRankingSignal(
-  site: ParsedFile['referenceSites'][number],
-  provider: ReceiverBoundProviderSubset,
-): boolean {
-  return (
-    provider.conversionRankFn !== undefined &&
-    site.argumentTypes !== undefined &&
-    site.argumentTypes.length > 0
-  );
 }

@@ -9,6 +9,14 @@
  */
 import { describe, it, expect } from 'vitest';
 import { emitCsharpScopeCaptures } from '../../../../src/core/ingestion/languages/csharp/captures.js';
+import { collectExtensionFacts } from '../../../../src/core/ingestion/languages/csharp/extension-facts.js';
+import { collectCsharpIndexerBases } from '../../../../src/core/ingestion/languages/csharp/indexer-bases.js';
+
+it('retains the type parameter of a top-level local function across capture', () => {
+  emitCsharpScopeCaptures('static void Visit<T>(T value) {}', 'Program.cs');
+  const facts = collectCsharpIndexerBases('Program.cs');
+  expect(Object.values(facts?.genericParameters ?? {})).toContainEqual([['T', true]]);
+});
 
 function ctorRefs(src: string) {
   return emitCsharpScopeCaptures(src, 'C.cs')
@@ -22,6 +30,24 @@ function ctorRefs(src: string) {
 }
 
 const wrap = (expr: string) => `class C { void M() { ${expr} } }`;
+
+it('recovers adjacent native-named type parameters without moving later declarations or calls', () => {
+  const source = `class Native {
+    public static void A<nint>() { Alpha(); }
+    public static void B<nuint>() { Beta(); }
+    public void Tail() { Gamma(); }
+  }`;
+  const groups = emitCsharpScopeCaptures(source, 'Native.cs');
+  const lines = source.split('\n');
+  const names = groups.flatMap((group) => {
+    const name = group['@declaration.name'] ?? group['@reference.name'];
+    if (!name) return [];
+    const { startLine, startCol, endCol } = name.range;
+    expect(lines[startLine - 1].slice(startCol, endCol)).toBe(name.text);
+    return [name.text];
+  });
+  expect(names).toEqual(['Native', 'A', 'Alpha', 'B', 'Beta', 'Tail', 'Gamma']);
+});
 
 describe('emitCsharpScopeCaptures — qualified constructor names (F35)', () => {
   it('binds the simple name for an unqualified `new Foo()`', () => {
@@ -176,5 +202,98 @@ it('records nullable constraints on their type owner and preserves the separate 
     'int',
     'string[]',
     'params',
+  ]);
+});
+
+describe('C# index operands in receiver chains', () => {
+  it.each([
+    ['+1', 'int:1'],
+    ['-2147483648', 'int:-2147483648'],
+    ['-0x80000000', 'long:-2147483648'],
+    ['-2147483649', 'long:-2147483649'],
+    ['-9223372036854775808L', 'long:-9223372036854775808'],
+    ['0xFFul', 'ulong:255'],
+    ['1f', 'float:nonzero'],
+    ['1e-500f', 'float:0'],
+    ['0.001m', 'decimal:nonzero'],
+    ['0m', 'decimal:0'],
+    ['0.00000000000000000000000000001m', 'decimal'],
+  ])('captures the numeric evidence carried by %s', (literal, value) => {
+    const source = `class C { int Use(Rows xs) => xs[${literal}].Save(); }`;
+    const call = emitCsharpScopeCaptures(source, 'index.cs').find(
+      (m) => m['@reference.name']?.text === 'Save',
+    );
+    expect(call?.['@reference.receiver-chain']?.text).toBe('3|xs|il' + value);
+  });
+
+  it('marks a span access inside a closure only when that closure captures the span parameter', () => {
+    const source = [
+      'class View {',
+      '  void Use(System.ReadOnlySpan<int> rows, int[] other) {',
+      '    var direct = rows[0];',
+      '    System.Func<int> captured = () => rows[0];',
+      '    System.Func<int[], int> shadow = rows => rows[0];',
+      '    int Local(int[] rows) => rows[0];',
+      '    System.Func<int> different = () => other[0];',
+      '    System.Func<int> rebound = () => { int[] rows = other; return rows[0]; };',
+      '  }',
+      '}',
+    ];
+    emitCsharpScopeCaptures(source.join('\n'), 'span.cs');
+    expect(collectCsharpIndexerBases('span.cs')?.capturedSpanSites).toEqual({
+      [`4:${source[3].indexOf('rows[0]')}`]: 'System.ReadOnlySpan<int>',
+    });
+  });
+});
+
+describe('emitCsharpScopeCaptures — identifier argument types', () => {
+  const argTypes = (src: string, callee: string) =>
+    emitCsharpScopeCaptures(src, 'C.cs')
+      .filter((m) => m['@reference.name']?.text === callee)
+      .map((m) => JSON.parse(m['@reference.parameter-types']?.text ?? 'null'));
+
+  it('types identifier arguments from block locals without rescanning the block', () => {
+    // Each identifier argument looks up a local of one long block. A scan of
+    // the statements before every call made this quadratic: ~20s for 1,000
+    // pairs against ~0.2s for the same file with literal arguments.
+    const source = (pairs: number, arg: (i: number) => string) => {
+      const body = Array.from(
+        { length: pairs },
+        (_, i) => `LogA v${i} = new LogA(); Take(${arg(i)});`,
+      );
+      return `class C { void M() {\n${body.join('\n')}\n} }`;
+    };
+    const timed = (src: string) => {
+      const started = performance.now();
+      const types = argTypes(src, 'Take');
+      return { types, ms: performance.now() - started };
+    };
+    timed(source(200, (i) => `v${i}`));
+    const pairs = 2000;
+    const literals = timed(source(pairs, () => '5'));
+    const identifiers = timed(source(pairs, (i) => `v${i}`));
+    expect(identifiers.types).toHaveLength(pairs);
+    expect(identifiers.types.every((t) => t[0] === 'LogA')).toBe(true);
+    expect(identifiers.ms).toBeLessThan(literals.ms * 3 + 500);
+  });
+
+  it('does not see a local declared after the call', () => {
+    expect(argTypes(wrap('Take(v); LogA v = new LogA();'), 'Take')).toEqual([['']]);
+  });
+});
+
+it('keeps named arguments in the C# matcher with their values in written order', () => {
+  const captured = emitCsharpScopeCaptures(
+    wrap('this.Call(second: "text", first: 3u);'),
+    'C.cs',
+  ).find((match) => match['@reference.call.member'] && match['@reference.name']?.text === 'Call');
+  expect(captured).toBeDefined();
+  expect(captured?.['@reference.parameter-types']).toBeUndefined();
+  expect(captured?.['@reference.parameter-type-classes']).toBeUndefined();
+  expect(Object.values(collectExtensionFacts('C.cs')?.calls ?? {})).toEqual([
+    [
+      { name: 'second', type: 'string' },
+      { name: 'first', type: 'uint', integer: '3u' },
+    ],
   ]);
 });

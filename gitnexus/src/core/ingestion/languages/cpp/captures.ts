@@ -49,6 +49,12 @@ import {
   resetCppUsingDeclarations,
 } from './using-bindings.js';
 import { logger } from '../../../logger.js';
+import { recordCppIndexDeclaration } from './index-declarations.js';
+import {
+  cppIndexOperand,
+  recordCppIndexSpecialization,
+  resetCppIndexSpecializations,
+} from './index-operand.js';
 import { synthesizeReceiverChainCapture } from '../../utils/receiver-chain-captures.js';
 import {
   synthesizeCallableFlowCaptures,
@@ -245,6 +251,24 @@ function cppTypeParameterCapture(node: SyntaxNode, source: string, existing?: Ca
   return { ...capture, text: capture.text.slice(0, equals.startIndex - node.startIndex) + '>' };
 }
 
+/** Object cv-qualifiers sit beside the type node. Keep them for overload
+ * resolution without qualifying the name used by ordinary class lookup. */
+function preserveCppObjectQualifiers(grouped: Record<string, Capture>, type?: SyntaxNode): void {
+  if (type?.type !== 'type_identifier' || !type.parent) return;
+  const declaration = type.parent;
+  if (declaration.childForFieldName('type')?.id !== type.id) return;
+  const cv = declaration.namedChildren
+    .filter((node) => node.type === 'type_qualifier')
+    .map((node) => (node.text === 'constexpr' ? 'const' : node.text))
+    .filter((word) => word === 'const' || word === 'volatile');
+  if (cv.length)
+    grouped['@type-binding.declared-spelling'] = syntheticCapture(
+      '@type-binding.declared-spelling',
+      type,
+      [...cv, type.text].join(' '),
+    );
+}
+
 export function emitCppScopeCaptures(
   sourceText: string,
   filePath: string,
@@ -265,6 +289,7 @@ export function emitCppScopeCaptures(
   const out: CaptureMatch[] = [];
   const objectFacts: CppImplicitObjectFacts = { methods: {}, receivers: {} };
   resetCppUsingDeclarations(filePath);
+  resetCppIndexSpecializations(filePath);
 
   // #2432: reset the per-file lookup index. The identifier-argument type
   // lookups below used to re-walk the AST per identifier (full-tree DFS in
@@ -310,6 +335,8 @@ export function emitCppScopeCaptures(
       nodeMap[tag] = c.node;
       if (tag !== '@declaration.qualified-candidate') grouped[tag] = nodeToCapture(tag, c.node);
     }
+    recordCppIndexDeclaration(nodeMap, filePath);
+    recordCppIndexSpecialization(nodeMap['@scope.class'], filePath);
     const candidate = nodeMap['@declaration.qualified-candidate'];
     if (candidate) {
       // A::B::f has nested qualified_identifier nodes. Capture its terminal
@@ -790,6 +817,7 @@ export function emitCppScopeCaptures(
       if (!isCppLexicalParameter(parameterNode)) continue;
       grouped['@type-binding.lexical-parameter'] = parameterCapture;
     }
+    preserveCppObjectQualifiers(grouped, nodeMap['@type-binding.type']);
 
     // Structural receiver chain for a call whose receiver is itself an
     // expression, so resolution can type it by folding over structure
@@ -800,7 +828,9 @@ export function emitCppScopeCaptures(
       grouped,
       nodeMap['@reference.call.free'] ?? nodeMap['@reference.call.qualified'],
     );
-    synthesizeReceiverChainCapture(grouped, nodeMap['@reference.receiver']);
+    synthesizeReceiverChainCapture(grouped, nodeMap['@reference.receiver'], undefined, (node) =>
+      cppIndexOperand(node, cppNumberLiteralClass),
+    );
     out.push(grouped);
   }
 

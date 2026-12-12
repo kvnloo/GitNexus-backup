@@ -41,6 +41,57 @@ describe('narrowOverloadCandidates — definitive block declaration conversions'
   const conversionRankFn = (argument: string, parameter: string) =>
     argument === parameter ? 0 : Number.POSITIVE_INFINITY;
 
+  it('does not resolve a single arity match with an unproven conversion', () => {
+    const unresolved = { ...prototype, parameterTypes: ['Opaque'] };
+    const rank = Object.assign(() => undefined, { unknownArgumentsAreOpaque: true });
+    const extra = { ...prototype, parameterCount: 2, requiredParameterCount: 2 };
+    for (const overloads of [[unresolved], [extra, unresolved]]) {
+      expect(narrowOverloadCandidates(overloads, 1, ['Input'], { conversionRankFn: rank })).toEqual(
+        [],
+      );
+    }
+  });
+
+  it('drops every incompatible overload even when another argument is opaque', () => {
+    const rank = Object.assign((a: string, b: string) => conversionRankFn(a, b), {
+      unknownArgumentsAreOpaque: true,
+    });
+    const defs = ['A', 'B'].map((type) => ({
+      ...prototype,
+      nodeId: type,
+      parameterCount: 2,
+      requiredParameterCount: 2,
+      parameterTypes: ['int', type],
+    }));
+    expect(narrowOverloadCandidates(defs, 2, ['Event', ''], { conversionRankFn: rank })).toEqual(
+      [],
+    );
+    expect(narrowOverloadCandidates(defs, 2, ['int', ''], { conversionRankFn: rank })).toEqual(
+      defs,
+    );
+  });
+
+  it.each([Number.NaN, undefined])(
+    'keeps an unresolved conversion (%s) without selecting it',
+    (unknown) => {
+      const rank = Object.assign(
+        (_arg: string, param: string) => (param === 'T' ? unknown : Number.POSITIVE_INFINITY),
+        { unknownArgumentsAreOpaque: true },
+      );
+      const possible = {
+        ...prototype,
+        parameterCount: 2,
+        requiredParameterCount: 2,
+        parameterTypes: ['T', 'A'],
+      };
+      const rejected = { ...possible, nodeId: 'other', parameterTypes: ['int', 'B'] };
+      const defs = [possible, rejected];
+      const hooks = { conversionRankFn: rank };
+      expect(narrowOverloadCandidates(defs, 2, ['Input', ''], hooks)).toEqual([possible]);
+      expect(narrowOverloadCandidatesOrUnknown(defs, 2, ['Input', ''], hooks)).toBeUndefined();
+    },
+  );
+
   it('rejects a known incompatible local prototype only when requested', () => {
     expect(narrowOverloadCandidates([prototype], 1, ['Event'], { conversionRankFn })).toEqual([
       prototype,
