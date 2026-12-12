@@ -32,5 +32,9 @@ it('does not treat pointers to slices or maps as directly indexable', () => {
   expect(element('* /* unfinished')).toBeUndefined();
   expect(element('*[3] /* no element */')).toBeUndefined();
   expect(element('*map[string]User')).toBeUndefined();
+  expect(element('map /* [ */ [string]User')).toBe('User');
+  expect(element('map // key\n[string]*User')).toBe('*User');
+  expect(element('map /* incomplete [string]User')).toBeUndefined();
+  expect(element('mapping[string]User')).toBeUndefined();
   expect(element('**[3]User')).toBeUndefined();
 });

@@ -34,3 +34,5 @@ func onValue()                { valueResult().Value() }
 type Holder struct{ P * Address }
 
 func viaField(m map[string]Holder) { m["k"].P.Pointer() }
+
+func commentedMap(m map /* key */ [string]Address) { m["k"].Value() }

@@ -8,6 +8,8 @@ import {
 import { findNodeAtRange, syntheticCapture, type SyntaxNode } from '../../utils/ast-helpers.js';
 import { findReceiverTypeBinding, lookupNameClaim } from '../../scope-resolution/scope/walkers.js';
 import type { ScopeResolutionIndexes } from '../../model/scope-resolution-indexes.js';
+import type { SemanticModel } from '../../model/semantic-model.js';
+import { goMethodValue } from './selector.js';
 import type { GoDeclarationPackages } from './declaration-packages.js';
 import { findGoPackageDeclaration } from './type-conversions.js';
 import { namespaceTargets } from './namespace-mirror.js';
@@ -40,6 +42,7 @@ type Slot = string | SyntaxNode;
 type Slots = { types: readonly Slot[]; doc: Doc };
 export interface GoRangeContext {
   indexes: ScopeResolutionIndexes;
+  model?: SemanticModel;
   modules: ReadonlyMap<string, Scope>;
   packages: GoDeclarationPackages;
   read(file: string): Doc | undefined;
@@ -278,6 +281,27 @@ export class GoRangeSource {
     return projected ? this.slots(projected) : undefined;
   }
 
+  private methodIterator(doc: Doc, node: SyntaxNode, scope: Scope): Slots | undefined {
+    const receiver = node.childForFieldName('operand');
+    const member = node.childForFieldName('field');
+    const { model, indexes } = this.ctx;
+    if (!model || !scope.parent || receiver?.type !== 'identifier' || !member) return undefined;
+    const { row, column } = receiver.startPosition;
+    const ref = findReceiverTypeBinding(scope.parent, receiver.text, indexes, {
+      purpose: 'value',
+      position: { startLine: row + 1, startCol: column },
+    });
+    if (!ref) return undefined;
+    const method = goMethodValue(ref, member.text, doc.parsed.filePath, indexes, model);
+    if (!method?.declarationRange) return undefined;
+    const source = this.ctx.declaration(method.filePath);
+    if (!source) return undefined;
+    const declaration = findNodeAtRange(source.root, method.declarationRange);
+    return declaration?.type === 'method_declaration'
+      ? this.iterator(declaration, source)
+      : undefined;
+  }
+
   private operand(doc: Doc, node: SyntaxNode, scope: Scope): Slots | undefined {
     if (node.hasError || node.isMissing) return undefined;
     if (node.type === 'int_literal') return { types: ['int'], doc };
@@ -289,6 +313,8 @@ export class GoRangeSource {
       if (local) return local;
     }
     if (node.type === 'func_literal') return this.slots({ node, doc });
+    if (node.type === 'selector_expression')
+      return this.methodIterator(doc, node, scope) ?? this.namedOperand(doc, node);
     if (node.type === 'composite_literal') {
       const type = node.childForFieldName('type');
       return type ? this.slots({ node: type, doc }) : undefined;

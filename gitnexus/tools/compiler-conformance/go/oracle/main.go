@@ -1143,6 +1143,10 @@ func (w *workspace) indexTypeSpec(
 		w.indexStructDetails(u, td, st, named, isTestFile, seenID)
 	} else if it, ok := ts.Type.(*ast.InterfaceType); ok {
 		w.indexInterfaceMethods(u, af, td, it, named, isTestFile, seenID)
+	} else if named != nil && !types.IsInterface(named) && named.NumMethods() > 0 {
+		// A defined scalar, function or collection can also have a method set.
+		// Only structs need embedded-field and promotion bookkeeping.
+		w.structDecls = append(w.structDecls, &structRecord{decl: td, named: named, unit: u})
 	}
 }
 

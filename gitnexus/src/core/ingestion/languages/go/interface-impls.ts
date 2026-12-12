@@ -140,7 +140,8 @@ function buildDetectionIndexes(
         }
         continue;
       }
-      if (def.type === 'Struct') {
+      // Non-struct defined types can declare methods and satisfy interfaces too.
+      if (def.type === 'Struct' || def.type === 'Class') {
         structsById.set(def.nodeId, def);
         continue;
       }

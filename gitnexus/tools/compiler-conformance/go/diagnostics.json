@@ -419,6 +419,14 @@
       "code": "typecheck",
       "message": "cannot call pointer method Pointer on Address",
       "category": "error"
+    },
+    {
+      "file": "rejected.go",
+      "line": 8,
+      "column": 51,
+      "code": "typecheck",
+      "message": "cannot call pointer method Pointer on V",
+      "category": "error"
     }
   ],
   "go-module-visibility-excluded-importer": [

@@ -18,3 +18,10 @@ func UseOwners(p Path, m Lookup, a Pair, f Entries, ch Stream) {
 	f.Scan()
 	ch.Mark()
 }
+
+type Visitor interface{ Visit() }
+
+func (Path) Visit()    {}
+func (Lookup) Visit()  {}
+func (Entries) Visit() {}
+func (*Count) Visit()  {}

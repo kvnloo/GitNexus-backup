@@ -148,6 +148,22 @@ function ownerOf(binding: TypeRef, scopes: ScopeResolutionIndexes): SymbolDefini
   });
 }
 
+/** A bound method value selects one accessible declaration, just like a call. */
+export function goMethodValue(
+  binding: TypeRef,
+  name: string,
+  file: string,
+  scopes: ScopeResolutionIndexes,
+  model: SemanticModel,
+): SymbolDefinition | undefined {
+  const owner = ownerOf(binding, scopes);
+  if (!owner) return undefined;
+  const matches = nearestMembers(owner, name, scopes, model);
+  if (selectionRejection(matches, name, file, scopes)) return undefined;
+  const method = matches[0]?.definition;
+  return method?.type === 'Method' ? method : undefined;
+}
+
 function fieldPath(site: ReferenceSite, scopes: ScopeResolutionIndexes) {
   const chain = decodeReceiverChain(site.receiverChain);
   if (chain?.truncated) return undefined;
@@ -210,7 +226,8 @@ function indexedAddress(current: ReceiverAddress): ReceiverAddress | undefined {
   if (!element) return undefined;
   // Slice elements are addressable. Array elements inherit the array's addressability.
   const inheritsAddress = spelling.startsWith('[') && !/^\[\s*\]/.test(spelling);
-  const unaddressable = /^map\s*\[/.test(spelling) || (inheritsAddress && lacksAddress);
+  // goIndexedElementType has already validated the complete map spelling, including comments.
+  const unaddressable = spelling.startsWith('map') || (inheritsAddress && lacksAddress);
   return {
     binding: { ...binding, rawName: normalizeGoReturnType(element), declaredSpelling: element },
     lacksAddress: unaddressable && !element.startsWith('*'),

@@ -54,17 +54,23 @@ func (w *workspace) packageQuery(u *pkgUnit) (key, dir, workFile string, pattern
 	return workFile, workDir, workFile, patterns
 }
 
-func (w *workspace) listModulePackages(dir, workFile string, patterns []string) (*packageListing, error) {
+func (w *workspace) listModulePackages(dir, workFile string, patterns []string, useGOPATH bool) (*packageListing, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	goBin := filepath.Join(runtime.GOROOT(), "bin", "go")
 	if runtime.GOOS == "windows" {
 		goBin += ".exe"
 	}
-	args := []string{"list", "-e", "-deps", "-test", "-export", "-mod=readonly", "-json=ImportPath,Export,Error"}
+	args := []string{"list", "-e", "-deps", "-test", "-export", "-json=ImportPath,Export,Error"}
+	mode := "on"
+	if useGOPATH {
+		mode = "off"
+	} else {
+		args = append(args, "-mod=readonly")
+	}
 	cmd := exec.CommandContext(ctx, goBin, append(args, patterns...)...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOFLAGS=", "GOWORK="+workFile)
+	cmd.Env = append(os.Environ(), "GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOFLAGS=", "GOWORK="+workFile, "GO111MODULE="+mode)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("go list: %w", err)
@@ -110,7 +116,8 @@ func (w *workspace) importExternal(u *pkgUnit, path string) (*types.Package, err
 	list := w.packageLists[key]
 	if list == nil {
 		var err error
-		list, err = w.listModulePackages(dir, workFile, patterns)
+		useGOPATH := workFile == "off" && w.languageVersion(u.moduleDir) == ""
+		list, err = w.listModulePackages(dir, workFile, patterns, useGOPATH)
 		if err != nil {
 			return nil, err
 		}

@@ -440,7 +440,9 @@ export function createGoTypeConversionRefiner(
     provenConversions: Map<string, SymbolDefinition>,
   ): ReadonlyMap<ReferenceSite, ReferenceSite> => {
     const replacements = new Map<ReferenceSite, ReferenceSite>();
-    const source = { content: fileContents.get(file) };
+    const content = fileContents.get(file);
+    if (content === undefined) return replacements;
+    const source = { content };
     const owners = new Map<string, SymbolDefinition | null>();
     for (const site of sites) {
       if (site.kind !== 'call' || !receiverNames.has(site.name)) continue;
@@ -454,9 +456,7 @@ export function createGoTypeConversionRefiner(
     for (const site of sites) {
       const refined =
         (owners.size > 0 ? convertedReceiver(site, owners) : undefined) ??
-        (source.content !== undefined
-          ? typedSelectorReceiver(site, file, ctx, receiverNames, source, offset)
-          : undefined);
+        typedSelectorReceiver(site, file, ctx, receiverNames, source, offset);
       if (refined) replacements.set(site, refined);
     }
     return replacements;

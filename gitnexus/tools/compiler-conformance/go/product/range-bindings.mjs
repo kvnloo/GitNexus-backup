@@ -49,6 +49,8 @@ test('range declarations have the Go type of each iteration value in the loop bl
     produced: '*Item',
     sibling: '*Item',
     shared: 'Key',
+    methodItem: '*Item',
+    methodKey: 'Key',
     batch: '[]Item',
     member: 'Item',
   };

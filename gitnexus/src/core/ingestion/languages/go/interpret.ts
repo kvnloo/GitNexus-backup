@@ -89,8 +89,11 @@ function bracketSuffix(text: string, keyStart: number, allowEmptyKey: boolean): 
 
 /** `map[K]V` → `V`, trimmed. `undefined` when `text` is not a map spelling. */
 export function goMapValueType(text: string): string | undefined {
-  const head = /^map\s*\[/u.exec(text);
-  return head ? bracketSuffix(text, head[0].length, false) : undefined;
+  if (!text.startsWith('map')) return undefined;
+  const open = skipGoTypeTrivia(text, 3);
+  return open !== undefined && text[open] === '['
+    ? bracketSuffix(text, open + 1, false)
+    : undefined;
 }
 
 /** Skip Go whitespace and comments between tokens in a captured type spelling. */

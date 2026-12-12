@@ -28,3 +28,18 @@ func FromSibling(ch Stream) {
 		shared.Mark()
 	}
 }
+
+type Source struct{}
+type Other struct{}
+
+func (Source) Iter(yield func(*Item) bool) {}
+func (*Other) Iter(yield func(Key) bool)   {}
+
+func FromMethods(source Source, other *Other) {
+	for methodItem := range source.Iter {
+		methodItem.Mark()
+	}
+	for methodKey := range other.Iter {
+		methodKey.Mark()
+	}
+}

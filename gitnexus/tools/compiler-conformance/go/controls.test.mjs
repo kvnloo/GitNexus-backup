@@ -291,6 +291,23 @@ test('shares the identity of standard types with locally replaced dependencies',
   assert.deepEqual(runGoOracle(dir).diagnostics, []);
 });
 
+test('loads a GOPATH dependency outside a module-free fixture', (t) => {
+  const root = makeTempProject({
+    'src/example.org/client/main.go':
+      'package client\nimport "example.org/lib"\nfunc Accept(v lib.Value) {}\n',
+    'src/example.org/lib/lib.go': 'package lib\ntype Value int\n',
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const report = JSON.parse(
+    execFileSync(ensureGoOracleBinary(), [path.join(root, 'src/example.org/client')], {
+      env: { ...process.env, GOPATH: root, GO111MODULE: 'on' },
+      encoding: 'utf8',
+    }),
+  );
+  assert.deepEqual(report.diagnostics, []);
+  assert.ok(report.declarations.some((d) => d.file === 'main.go' && d.name === 'Accept'));
+});
+
 test('honors the module language version when deciding range over a function', (t) => {
   const dir = makeTempProject({
     'go.mod': 'module example.org/rangeiter\ngo 1.22\n',
@@ -633,7 +650,8 @@ test('preserves package identity of anonymous members inside unavailable generic
   // With the external Box missing, go/types can discard the entire type argument.
   const cases = [
     { name: 'Field', arg: 'struct{Public, private int}' },
-    { name: 'Blank', arg: 'struct{_ int}' },
+    // Go 1.23 reports two distinct package paths for _ in the build proof below.
+    { name: 'Blank', arg: 'struct{_ int}', shared: false },
     { name: 'Embedded', arg: 'struct{*int}' },
     { name: 'Method', arg: 'interface{seal()}' },
     { name: 'Public', arg: 'struct{Public int}', shared: true },

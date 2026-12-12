@@ -1,5 +1,6 @@
 import type { ParsedFile, Scope } from 'gitnexus-shared';
 import type { ScopeResolutionIndexes } from '../../model/scope-resolution-indexes.js';
+import type { SemanticModel } from '../../model/semantic-model.js';
 import { getGoParser } from './query.js';
 import { getTreeSitterBufferSize } from '../../constants.js';
 import { parseSourceSafe, ParseTimeoutError } from '../../../tree-sitter/safe-parse.js';
@@ -12,6 +13,7 @@ export function populateGoRangeBindings(
   parsedFiles: readonly ParsedFile[],
   indexes: ScopeResolutionIndexes,
   ctx: {
+    readonly model?: SemanticModel;
     readonly fileContents: ReadonlyMap<string, string>;
     readonly treeCache?: { get(filePath: string): unknown };
   },
@@ -59,6 +61,7 @@ export function populateGoRangeBindings(
   const declarations = new Map<string, ReturnType<typeof load>>();
   const projection = new GoRangeSource({
     indexes,
+    model: ctx.model,
     modules,
     packages: indexGoDeclarationPackages(indexes, modules, ctx.fileContents),
     read,
