@@ -4,7 +4,8 @@ import path from 'node:path';
 
 /**
  * Writes the scanner's fixture tree to a new temp dir and returns its path;
- * the caller deletes it. Used by the Vitest scanner tests.
+ * the caller deletes it. Shared by the Vitest scanner tests and the ESLint
+ * rule tests in eslint-rules/, so both check the same cases.
  */
 export function writeImportGraphFixture(): string {
   // The long, canonical form: tsc prints paths as given, and Windows temp dirs can be 8.3 short names.

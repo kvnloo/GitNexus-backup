@@ -44,7 +44,7 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - run: npm ci --ignore-scripts
-      # The eslint-rules typecheck takes @types/node from gitnexus's install.
+      # The import boundary rules load gitnexus's own scanner (tsx, Babel 8).
       - uses: ./.github/actions/setup-gitnexus
         with:
           lifecycle-scripts: 'false'
