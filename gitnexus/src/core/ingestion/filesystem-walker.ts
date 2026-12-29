@@ -30,6 +30,34 @@ export interface FilePath {
 export const READ_CONCURRENCY = 32;
 const ANALYZE_PROGRESS_ACTIVE_ENV = 'GITNEXUS_ANALYZE_PROGRESS_ACTIVE';
 
+// A file saved just before an incremental analyze can be briefly locked by a
+// scanner, sync client or editor on Windows. Retry those transient errors
+// before giving up, so one locked file does not silently drop its graph node.
+const TRANSIENT_READ_ERROR_CODES = new Set([
+  'EBUSY',
+  'EACCES',
+  'EPERM',
+  'EMFILE',
+  'ENFILE',
+  'ETXTBSY',
+]);
+const READ_RETRY_ATTEMPTS = 20;
+const READ_RETRY_DELAY_MS = 100;
+
+const readFileWithRetry = async (fullPath: string): Promise<string> => {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fs.readFile(fullPath, 'utf-8');
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (!code || !TRANSIENT_READ_ERROR_CODES.has(code) || attempt >= READ_RETRY_ATTEMPTS - 1) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, READ_RETRY_DELAY_MS));
+    }
+  }
+};
+
 const DECLARATION_COMPANION_SUFFIXES = [
   { declaration: '.d.ts', implementations: ['.ts', '.tsx'] },
   { declaration: '.d.mts', implementations: ['.mts'] },
@@ -325,7 +353,7 @@ export const readFileContents = async (
     relativePaths,
     async (relativePath) => {
       const fullPath = path.join(repoPath, relativePath);
-      const content = await fs.readFile(fullPath, 'utf-8');
+      const content = await readFileWithRetry(fullPath);
       return { path: relativePath, content };
     },
     { concurrency: READ_CONCURRENCY },
